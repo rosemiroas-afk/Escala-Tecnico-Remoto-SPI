@@ -3,7 +3,7 @@ import { Technician, TechnicianSchedule, ShiftType, SHIFT_TYPES, OFFICIAL_LEGEND
 import { formatDisplayDate, parseDateKey, isSaturday, isSunday, MONTHS_PT, getCurrentAndNextMonthKeys } from '../utils/dateUtils';
 import { AuditResult, isOffShift, isWorkingShift, validateSchedule } from '../utils/validator';
 import { DDD_INFO } from '../data/defaultTechnicians';
-import { Filter, Search, AlertTriangle, Star, Trash2, Check, FileSpreadsheet, X, HelpCircle, Upload, RotateCcw, Eye, Calendar, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
+import { Filter, Search, AlertTriangle, Star, Trash2, Check, FileSpreadsheet, X, HelpCircle, Upload, RotateCcw, Eye, Calendar, ChevronLeft, ChevronRight, Sparkles, User } from 'lucide-react';
 
 interface RosterTableProps {
   technicians: Technician[];
@@ -13,6 +13,7 @@ interface RosterTableProps {
   auditResult: AuditResult;
   offRequests: OffRequest[];
   onUpdateShift: (techId: string, date: string, shift: ShiftType, notes?: string) => void;
+  onApplyVacation?: (techId: string, startDate: string, endDate: string) => Promise<number> | number | void;
   onOpenRequests: (techId?: string) => void;
   onClearSchedule?: () => void;
   onSave?: () => void;
@@ -37,6 +38,7 @@ export const RosterTable: React.FC<RosterTableProps> = ({
   auditResult,
   offRequests,
   onUpdateShift,
+  onApplyVacation,
   onOpenRequests,
   onClearSchedule,
   onSave,
@@ -50,6 +52,57 @@ export const RosterTable: React.FC<RosterTableProps> = ({
   const [activePicker, setActivePicker] = useState<ActiveCellPicker | null>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Vacation (Férias FR) quick entry state
+  const [vacationTechId, setVacationTechId] = useState<string>('');
+  const [vacationStart, setVacationStart] = useState<string>('');
+  const [vacationEnd, setVacationEnd] = useState<string>('');
+  const [isSavingVacation, setIsSavingVacation] = useState<boolean>(false);
+  const [vacationFeedback, setVacationFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+
+  const sortedActiveTechs = useMemo(() => {
+    return technicians
+      .filter(t => t.active)
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [technicians]);
+
+  const vacationDaysCount = useMemo(() => {
+    if (!vacationStart || !vacationEnd || vacationEnd < vacationStart) return 0;
+    const start = parseDateKey(vacationStart);
+    const end = parseDateKey(vacationEnd);
+    return Math.round((end.getTime() - start.getTime()) / 86400000) + 1;
+  }, [vacationStart, vacationEnd]);
+
+  const handleSaveVacation = async () => {
+    if (!onApplyVacation) return;
+    if (!vacationTechId) {
+      setVacationFeedback({ type: 'error', text: 'Selecione um colaborador da matriz.' });
+      return;
+    }
+    if (!vacationStart || !vacationEnd) {
+      setVacationFeedback({ type: 'error', text: 'Preencha as datas de Saída e Retorno.' });
+      return;
+    }
+    if (vacationEnd < vacationStart) {
+      setVacationFeedback({ type: 'error', text: 'A data de Retorno deve ser igual ou posterior à Saída.' });
+      return;
+    }
+
+    setVacationFeedback(null);
+    setIsSavingVacation(true);
+    try {
+      const appliedCount = await onApplyVacation(vacationTechId, vacationStart, vacationEnd);
+      const selectedTech = sortedActiveTechs.find(t => t.id === vacationTechId);
+      setVacationFeedback({
+        type: 'success',
+        text: `FR aplicado em ${appliedCount || vacationDaysCount} dia(s) para ${selectedTech?.name || 'colaborador'}`
+      });
+      setVacationStart('');
+      setVacationEnd('');
+    } finally {
+      setIsSavingVacation(false);
+    }
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -448,6 +501,107 @@ export const RosterTable: React.FC<RosterTableProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Vacation (Férias - FR) Quick Entry Bar */}
+      {!readOnly && onApplyVacation && (
+        <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-[#e2efda]/45 dark:bg-emerald-950/25 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#e2efda] text-[#274e13] border border-[#c5e0b4] text-xs font-black uppercase tracking-wider shadow-2xs">
+              <Calendar className="w-3.5 h-3.5" />
+              <span>Férias (FR):</span>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="vacation-tech-select" className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                <User className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                Colaborador:
+              </label>
+              <select
+                id="vacation-tech-select"
+                value={vacationTechId}
+                onChange={e => {
+                  setVacationTechId(e.target.value);
+                  setVacationFeedback(null);
+                }}
+                className="text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-800 dark:text-slate-100 font-medium focus:ring-2 focus:ring-emerald-500 min-w-[220px]"
+              >
+                <option value="">Selecionar nome da matriz...</option>
+                {sortedActiveTechs.map(tech => (
+                  <option key={tech.id} value={tech.id}>
+                    {tech.name} (DDD {tech.ddd})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="vacation-start-date" className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Saída:
+              </label>
+              <input
+                id="vacation-start-date"
+                type="date"
+                value={vacationStart}
+                onChange={e => {
+                  const val = e.target.value;
+                  setVacationStart(val);
+                  if (vacationEnd && val && vacationEnd < val) {
+                    setVacationEnd(val);
+                  }
+                  setVacationFeedback(null);
+                }}
+                className="text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="vacation-end-date" className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Retorno:
+              </label>
+              <input
+                id="vacation-end-date"
+                type="date"
+                min={vacationStart || undefined}
+                value={vacationEnd}
+                onChange={e => {
+                  setVacationEnd(e.target.value);
+                  setVacationFeedback(null);
+                }}
+                className="text-xs bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            {vacationDaysCount > 0 && (
+              <span className="text-[11px] font-bold px-2.5 py-1 rounded-md bg-white dark:bg-slate-800 text-emerald-800 dark:text-emerald-300 border border-[#c5e0b4] dark:border-emerald-800">
+                {vacationDaysCount} dia(s) com FR ({formatDisplayDate(vacationStart).split(' ')[0]} a {formatDisplayDate(vacationEnd).split(' ')[0]})
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={handleSaveVacation}
+              disabled={isSavingVacation || !vacationTechId || !vacationStart || !vacationEnd || vacationEnd < vacationStart}
+              className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
+              title="Salvar férias (FR) na escala do colaborador e na matriz"
+            >
+              <Check className="w-3.5 h-3.5 text-white" />
+              <span>{isSavingVacation ? 'Salvando...' : 'Salvar Férias (FR)'}</span>
+            </button>
+          </div>
+
+          {vacationFeedback && (
+            <div
+              className={`text-xs font-bold px-2.5 py-1 rounded-lg border ${
+                vacationFeedback.type === 'error'
+                  ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                  : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+              }`}
+            >
+              {vacationFeedback.text}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Main Roster Matrix Table */}
       <div className="overflow-x-auto overflow-y-auto max-h-[calc(100vh-270px)] border-t border-slate-100 dark:border-slate-800">

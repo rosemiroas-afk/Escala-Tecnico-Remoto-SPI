@@ -1112,6 +1112,84 @@ export default function App() {
     })();
   }, [technicians, period.regime]);
 
+  // Handler: Apply Vacation (FR) across Saída .. Retorno dates to Matrix, Individual Schedule & Supabase
+  const handleApplyVacation = useCallback(async (techId: string, startDate: string, endDate: string): Promise<number> => {
+    if (!techId || !startDate || !endDate || endDate < startDate) {
+      return 0;
+    }
+
+    const vacationDates: string[] = [];
+    const cursor = parseDateKey(startDate);
+    const end = parseDateKey(endDate);
+    while (cursor <= end) {
+      vacationDates.push(formatDateKey(cursor));
+      cursor.setDate(cursor.getDate() + 1);
+    }
+
+    if (vacationDates.length === 0) return 0;
+
+    const tech = technicians.find(t => t.id === techId);
+
+    setSchedules(prev => {
+      const currentTechSched = prev[techId] || { technicianId: techId, days: {} };
+      const updatedDays = { ...currentTechSched.days };
+
+      for (const dKey of vacationDates) {
+        updatedDays[dKey] = {
+          date: dKey,
+          shift: 'FR',
+          manualOverride: true,
+          notes: `Férias (${startDate} a ${endDate})`
+        };
+      }
+
+      const nextSchedules = {
+        ...prev,
+        [techId]: {
+          ...currentTechSched,
+          days: updatedDays
+        }
+      };
+
+      safeSetStorageItem(STORAGE_KEY_SCHEDULE, JSON.stringify(nextSchedules));
+      return nextSchedules;
+    });
+
+    isSavingCloudRef.current = true;
+    try {
+      await supabase
+        .from('escalas')
+        .delete()
+        .eq('id_usuario', techId)
+        .gte('data', startDate)
+        .lte('data', endDate);
+
+      const rows = vacationDates.map(d => ({
+        id_usuario: techId,
+        data: d,
+        tipo_escala: period.regime || '5x2',
+        legenda_dia: 'FR',
+        horario: tech?.shiftHours || null,
+        updated_at: new Date().toISOString()
+      }));
+
+      for (let i = 0; i < rows.length; i += 100) {
+        const chunk = rows.slice(i, i + 100);
+        const { error } = await supabase.from('escalas').insert(chunk);
+        if (error) console.error('Error saving vacation FR chunk to escalas:', error);
+      }
+
+      showToast(`✅ Férias (FR) salvas para ${tech?.name || 'colaborador'}: ${vacationDates.length} dia(s) atualizados na escala e na matriz!`);
+    } catch (err) {
+      console.error('Failed saving vacation FR to Supabase:', err);
+      showToast('⚠️ Férias aplicadas na tela, mas houve erro ao sincronizar com a nuvem.');
+    } finally {
+      isSavingCloudRef.current = false;
+    }
+
+    return vacationDates.length;
+  }, [technicians, period.regime, safeSetStorageItem, showToast]);
+
   // Handler: Add Off Request (Technician -> Supabase solicitacoes_folga)
   const handleAddRequest = useCallback((req: Omit<OffRequest, 'id' | 'createdAt' | 'status'>) => {
     const tech = technicians.find(t => t.id === req.technicianId);
@@ -1936,6 +2014,7 @@ export default function App() {
                 auditResult={auditResult}
                 offRequests={offRequests}
                 onUpdateShift={handleUpdateShift}
+                onApplyVacation={handleApplyVacation}
                 onOpenRequests={handleOpenRequestsModal}
                 onClearSchedule={handleClearSchedule}
                 onSave={handleSave}
