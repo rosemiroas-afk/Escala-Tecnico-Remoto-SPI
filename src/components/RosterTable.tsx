@@ -434,19 +434,19 @@ export const RosterTable: React.FC<RosterTableProps> = ({
             </div>
           ) : (
             <>
-              {/* Hidden File Input for CSV/Text Upload */}
+              {/* Hidden File Input for Excel/CSV/Text Upload */}
               <input
                 type="file"
                 ref={fileInputRef}
                 onChange={handleFileChange}
-                accept=".csv,.txt,.tsv"
+                accept=".xlsx,.xls,.csv,.txt,.tsv"
                 className="hidden"
               />
 
               <button
                 onClick={() => fileInputRef.current?.click()}
                 className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
-                title="Importar Escala da Planilha (Selecione arquivo CSV ou Texto longo do seu computador)"
+                title="Importar Escala da Planilha (Excel .xlsx/.xls ou CSV no padrão NOME, DDD, ESCALA e datas)"
               >
                 <Upload className="w-3.5 h-3.5 text-white" />
                 <span>Escala da Planilha</span>

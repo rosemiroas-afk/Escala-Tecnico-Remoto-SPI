@@ -16,7 +16,7 @@ import { generateDateRange, getCurrentAndNextMonthKeys, MONTHS_PT, isSaturday, i
 import { generateSchedule, enforce5x2CoverageRules } from './utils/scheduler';
 import { validateSchedule, checkCltConsecutiveWorkViolation, isOffShift, isWorkingShift } from './utils/validator';
 import { exportScheduleToExcel } from './utils/exportUtils';
-import { parseScheduleLongCsv, normalizeName } from './utils/csvScheduleParser';
+import { parseScheduleFile, normalizeName } from './utils/csvScheduleParser';
 import { Header } from './components/Header';
 import { RosterTable } from './components/RosterTable';
 import { DDDView } from './components/DDDView';
@@ -1432,16 +1432,15 @@ export default function App() {
     }
   }, []);
 
-  // Handler: Upload and parse structured long CSV/Text schedule
+  // Handler: Upload and parse Excel (.xlsx/.xls) or CSV/Text schedule (wide matrix or long format)
   const handleUploadScheduleFile = useCallback(async (file: File) => {
     try {
-      const text = await file.text();
-      const result = parseScheduleLongCsv(text);
+      const result = await parseScheduleFile(file, dates);
 
       if (result.validRowsCount === 0) {
         alert(
           `Não foi possível carregar a escala do arquivo:\n` +
-          (result.errors.length > 0 ? result.errors.slice(0, 3).join('\n') : 'Nenhuma linha válida no padrão: Data, Nome, DDD, Escala, Status.')
+          (result.errors.length > 0 ? result.errors.slice(0, 3).join('\n') : 'Nenhuma linha válida encontrada no padrão NOME, DDD, ESCALA e datas (ex: 01/dez).')
         );
         return;
       }
@@ -1557,9 +1556,9 @@ export default function App() {
       );
     } catch (err) {
       console.error('Erro ao ler arquivo da escala:', err);
-      alert('Erro inesperado ao processar o arquivo. Certifique-se de que é um arquivo CSV ou texto com colunas: Data, Nome, DDD, Escala, Status.');
+      alert('Erro inesperado ao processar o arquivo. Certifique-se de que é uma planilha Excel (.xlsx/.xls) ou CSV no formato exportado.');
     }
-  }, [technicians, safeSetStorageItem]);
+  }, [technicians, dates, safeSetStorageItem]);
 
   // Reusable helper to save schedule data and users to Supabase cloud safely
   const saveSchedulesToCloud = useCallback(async (

@@ -3,59 +3,34 @@ import { Technician, TechnicianSchedule, OffRequest, SchedulePeriod } from '../t
 import { formatDisplayDate, parseDateKey, isSaturday, isSunday, extractWeekends, MONTHS_PT } from './dateUtils';
 import { validateSchedule, isWorkingShift, isOffShift } from './validator';
 
+const MONTHS_SHORT_PT = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+
+function formatExcelDateHeader(dateKey: string): string {
+  const dt = parseDateKey(dateKey);
+  const dd = String(dt.getDate()).padStart(2, '0');
+  const mmm = MONTHS_SHORT_PT[dt.getMonth()];
+  return `${dd}/${mmm}`;
+}
+
 export function exportScheduleToExcel(
   technicians: Technician[],
   schedules: Record<string, TechnicianSchedule>,
   dates: string[],
   period: SchedulePeriod,
-  offRequests: OffRequest[]
+  _offRequests: OffRequest[]
 ) {
   const wb = XLSX.utils.book_new();
-  const audit = validateSchedule(technicians, schedules, dates, offRequests);
-  const sortedTechs = [...technicians].sort((a, b) => a.ddd - b.ddd || a.name.localeCompare(b.name));
+  const sortedTechs = [...technicians]
+    .filter(t => t.active)
+    .sort((a, b) => a.ddd - b.ddd || a.name.localeCompare(b.name, 'pt-BR'));
 
-  // 1. Matriz de Escala Sheet (ESCALA TÉCNICO REMOTO SPI)
-  const rows: any[][] = [];
+  // Clean flat matrix matching exact spreadsheet template:
+  // NOME | DDD | ESCALA | 01/dez | 02/dez | ...
+  const headerRow = ['NOME', 'DDD', 'ESCALA', ...dates.map(formatExcelDateHeader)];
+  const rows: any[][] = [headerRow];
 
-  // Title Row
-  rows.push(['ESCALA TÉCNICO REMOTO SPI', '', '', ...dates.map(() => '')]);
-  rows.push([]);
-
-  // Date and Day of Week Header
-  const dowHeader = ['NOME', 'DDD', 'ESCALA', ...dates.map(d => {
-    const isSat = isSaturday(d);
-    const isSun = isSunday(d);
-    const dow = parseDateKey(d).getDay();
-    return isSun ? 'domingo' : isSat ? 'sábado' : ['segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira'][dow - 1];
-  }), 'DIAS TB', 'TOTAL FOLGAS', 'FD DUPLADO'];
-
-  const dateHeader = ['NOME', 'DDD', 'ESCALA', ...dates.map(d => formatDisplayDate(d)), 'DIAS TB', 'TOTAL FOLGAS', 'FD DUPLADO'];
-
-  // ATUANTES DIA row (matching user's SPI spreadsheet Row 4)
-  const atuantesRow = ['ATUANTES DIA', '-', '-'];
-  for (const d of dates) {
-    let working = 0;
-    for (const tech of sortedTechs) {
-      const shift = schedules[tech.id]?.days[d]?.shift || 'TB';
-      if (isWorkingShift(shift)) working++;
-    }
-    atuantesRow.push(String(working));
-  }
-  atuantesRow.push('-', '-', '-');
-
-  rows.push(dowHeader);
-  rows.push(dateHeader);
-  rows.push(atuantesRow);
-
-  // Technician Rows
   for (const tech of sortedTechs) {
     const techSched = schedules[tech.id];
-    const stats = audit.techStats[tech.id] || {
-      totalWorkDays: 0,
-      totalOffDays: 0,
-      doubleWeekendsCount: 0
-    };
-
     const rowData: any[] = [
       tech.name,
       tech.ddd,
@@ -64,75 +39,34 @@ export function exportScheduleToExcel(
 
     for (const d of dates) {
       const rawShift = techSched?.days[d]?.shift || 'TB';
-      const shift = rawShift === 'T' ? 'TB' : rawShift === 'F' ? 'FG' : rawShift;
+      const shift =
+        rawShift === 'T'
+          ? 'TB'
+          : rawShift === 'F'
+          ? 'FG'
+          : rawShift === 'FE'
+          ? 'FR'
+          : rawShift === 'LI'
+          ? 'LIC'
+          : rawShift === 'AT'
+          ? 'A'
+          : rawShift;
       rowData.push(shift);
     }
-
-    rowData.push(stats.totalWorkDays);
-    rowData.push(stats.totalOffDays);
-    rowData.push(stats.doubleWeekendsCount);
 
     rows.push(rowData);
   }
 
-  // Summary row at bottom for daily off counts
-  const folgantesRow: any[] = ['TOTAL FOLGANDO NO DIA', '-', '-'];
-  for (const d of dates) {
-    let offCount = 0;
-    for (const tech of sortedTechs) {
-      const shift = schedules[tech.id]?.days[d]?.shift || 'TB';
-      if (isOffShift(shift)) offCount++;
-    }
-    folgantesRow.push(String(offCount));
-  }
-  rows.push(folgantesRow);
-
   const wsEscala = XLSX.utils.aoa_to_sheet(rows);
+  wsEscala['!cols'] = [
+    { wch: 28 },
+    { wch: 6 },
+    { wch: 16 },
+    ...dates.map(() => ({ wch: 7 }))
+  ];
+
   XLSX.utils.book_append_sheet(wb, wsEscala, 'ESCALA SPI');
 
-  // 2. Legenda e Resumo Sheet
-  const legendaRows = [
-    ['CÓDIGO', 'SIGNIFICADO', 'REGRA 7 DIAS', 'DESCRIÇÃO'],
-    ['FR', 'Ferias', 'Quebra 7 dias', 'Período de férias regulamentares'],
-    ['FD', 'Folga Duplada', 'Quebra 7 dias', 'Fim de semana completo de folga (Sábado e Domingo)'],
-    ['FC', 'Folga Compensada', 'Quebra 7 dias', 'Folga compensada para ajuste de escala sem exceder limite'],
-    ['FN', 'Feriado Nacional', 'Quebra 7 dias', 'Feriado civil ou nacional'],
-    ['LIC', 'Afastado', 'Quebra 7 dias', 'Afastamento médico ou licença'],
-    ['TB', 'Dia Trabalhado', 'CONTA COMO TRABALHO', 'Turno regular de trabalho conforme horário'],
-    ['A', 'Afastado', 'Quebra 7 dias', 'Afastamento'],
-    ['LP', 'Licença', 'Quebra 7 dias', 'Licença pessoal ou autorizada'],
-    ['FB', 'Folga Banco', 'Quebra 7 dias', 'Folga por compensação de banco de horas'],
-    ['TR', 'Treinamento', 'Quebra 7 dias', 'Treinamento e capacitação profissional'],
-    ['FM', 'Folga Municipal', 'Quebra 7 dias', 'Folga ou feriado municipal'],
-    ['FG', 'Folga Regular', 'Quebra 7 dias', 'Descanso semanal remunerado regular (Sábado ou Domingo)']
-  ];
-  const wsLegenda = XLSX.utils.aoa_to_sheet(legendaRows);
-  XLSX.utils.book_append_sheet(wb, wsLegenda, 'LEGENDA');
-
-  // 3. Pedidos de Folga Sheet
-  const reqHeader = ['Técnico', 'DDD', 'Data', 'Motivo', 'Observações', 'Prioridade', 'Status'];
-  const reqRows: any[][] = [reqHeader];
-
-  for (const req of offRequests) {
-    const tech = technicians.find(t => t.id === req.technicianId);
-    const shift = schedules[req.technicianId]?.days[req.date]?.shift;
-    const isGranted = isOffShift(shift);
-
-    reqRows.push([
-      tech ? tech.name : 'Desconhecido',
-      tech ? `DDD ${tech.ddd}` : '-',
-      formatDisplayDate(req.date),
-      req.reasonCategory.toUpperCase(),
-      req.notes.join('; '),
-      req.priority.toUpperCase(),
-      isGranted ? 'ATENDIDO' : 'EM ANÁLISE'
-    ]);
-  }
-
-  const wsRequests = XLSX.utils.aoa_to_sheet(reqRows);
-  XLSX.utils.book_append_sheet(wb, wsRequests, 'Solicitações de Folga');
-
-  // Write file
   const fileName = `Escala_Tecnico_Remoto_SPI_${period.name.replace(/\s+/g, '_')}.xlsx`;
   XLSX.writeFile(wb, fileName);
 }
