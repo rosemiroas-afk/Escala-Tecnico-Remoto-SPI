@@ -6,7 +6,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Adilson Jose da Silva",
     "ddd": 14,
     "active": true,
-    "shiftHours": "08:00 AS 16:20",
+    "shiftHours": "08:00 AS 17:24",
     "phone": "991240215"
   },
   {
@@ -14,7 +14,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Andre Luiz de Araujo",
     "ddd": 19,
     "active": true,
-    "shiftHours": "13:00 AS 21:20",
+    "shiftHours": "13:30 AS 22:54",
     "phone": "991144660"
   },
   {
@@ -22,7 +22,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Ayrton Cesar S. Pereira",
     "ddd": 13,
     "active": true,
-    "shiftHours": "13:00 AS 21:20",
+    "shiftHours": "13:30 AS 22:54",
     "phone": "991165650"
   },
   {
@@ -30,7 +30,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Carlos Sergio de Oliveira",
     "ddd": 13,
     "active": true,
-    "shiftHours": "08:00 AS 16:25",
+    "shiftHours": "07:30 AS 16:54",
     "phone": "997015789"
   },
   {
@@ -38,7 +38,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Eduardo Campineiro",
     "ddd": 19,
     "active": true,
-    "shiftHours": "08:00 AS 16:20",
+    "shiftHours": "07:30 AS 16:54",
     "phone": "991848572"
   },
   {
@@ -46,7 +46,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Ewander da S. Carvalho",
     "ddd": 13,
     "active": true,
-    "shiftHours": "08:00 AS 16:25",
+    "shiftHours": "07:30 AS 16:54",
     "phone": "991357403"
   },
   {
@@ -54,7 +54,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Ewandro Moura Fé",
     "ddd": 13,
     "active": true,
-    "shiftHours": "13:00 AS 21:20",
+    "shiftHours": "13:30 AS 22:54",
     "phone": "991845725"
   },
   {
@@ -62,7 +62,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Gersam B. de Oliveira",
     "ddd": 14,
     "active": true,
-    "shiftHours": "08:00 AS 16:00",
+    "shiftHours": "08:00 AS 17:24",
     "phone": "991745666"
   },
   {
@@ -70,7 +70,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Gustavo D. Carette",
     "ddd": 19,
     "active": true,
-    "shiftHours": "08:00 AS 16:00",
+    "shiftHours": "07:30 AS 16:54",
     "phone": "992485709"
   },
   {
@@ -78,7 +78,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Gustavo H. M. de Almeida",
     "ddd": 15,
     "active": true,
-    "shiftHours": "08:00 AS 16:00",
+    "shiftHours": "07:45 AS 17:09",
     "phone": "991319350"
   },
   {
@@ -86,7 +86,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Henrique Sodré de Almeida",
     "ddd": 13,
     "active": true,
-    "shiftHours": "08:00 AS 16:23",
+    "shiftHours": "07:30 AS 16:54",
     "phone": "991660315"
   },
   {
@@ -94,7 +94,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Josnei Machado de Souza",
     "ddd": 19,
     "active": true,
-    "shiftHours": "08:00 AS 16:00",
+    "shiftHours": "07:30 AS 16:54",
     "phone": "991641421"
   },
   {
@@ -102,7 +102,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Leonardo T. do Nascimento",
     "ddd": 19,
     "active": true,
-    "shiftHours": "08:00 AS 16:00",
+    "shiftHours": "07:30 AS 16:54",
     "phone": "995938037"
   },
   {
@@ -110,7 +110,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Lucas Pais de Camargo",
     "ddd": 15,
     "active": true,
-    "shiftHours": "08:00 AS 16:20",
+    "shiftHours": "07:45 AS 17:09",
     "phone": "991285617"
   },
   {
@@ -118,7 +118,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Marcio Inacio de Souza",
     "ddd": 13,
     "active": true,
-    "shiftHours": "08:00 AS 16:00",
+    "shiftHours": "07:30 AS 16:54",
     "phone": "991771063"
   },
   {
@@ -126,7 +126,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Odirlei S. de Campos",
     "ddd": 15,
     "active": true,
-    "shiftHours": "08:00 AS 16:26",
+    "shiftHours": "07:45 AS 17:09",
     "phone": "991757851"
   },
   {
@@ -134,7 +134,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Paulo Sergio Carrara",
     "ddd": 14,
     "active": true,
-    "shiftHours": "08:00 AS 16:20",
+    "shiftHours": "07:15 AS 16:39",
     "phone": "991257839"
   },
   {
@@ -142,7 +142,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Rodrigo F. Albuquerque",
     "ddd": 19,
     "active": true,
-    "shiftHours": "08:00 AS 16:20",
+    "shiftHours": "07:30 AS 16:54",
     "phone": "993044137"
   },
   {
@@ -150,7 +150,7 @@ export const OFFICIAL_TECHNICIANS: Technician[] = [
     "name": "Rogerio Souza dos Santos",
     "ddd": 13,
     "active": true,
-    "shiftHours": "08:00 AS 16:22",
+    "shiftHours": "07:30 AS 16:54",
     "phone": "991356416"
   }
 ];
