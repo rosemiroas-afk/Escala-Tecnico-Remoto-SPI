@@ -34,6 +34,7 @@ import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { AtestadoUploadModal } from './components/AtestadoUploadModal';
 import { BancoHorasModal } from './components/BancoHorasModal';
 import { BancoHorasView } from './components/BancoHorasView';
+import { GestoresScheduleView, DEFAULT_GESTORES, GestorProfile } from './components/GestoresScheduleView';
 import { normalizeBancoHorasRecord } from './utils/csvBancoHorasParser';
 import { Check, X } from 'lucide-react';
 import { supabase } from './supabase';
@@ -47,6 +48,9 @@ const STORAGE_KEY_AUTH_USER = 'escalamaster_auth_user_v2';
 const STORAGE_KEY_THEME = 'escalamaster_theme_v2';
 const STORAGE_KEY_ATESTADOS = 'escalamaster_atestados_v1';
 const STORAGE_KEY_BANCO_HORAS = 'escalamaster_banco_horas_v1';
+const STORAGE_KEY_GESTORES_SCHEDULE = 'escalamaster_gestores_schedule_v1';
+const STORAGE_KEY_GESTORES_PROFILES = 'escalamaster_gestores_profiles_v1';
+const GESTOR_IDS = new Set(['gestor-rosemiro', 'gestor-william']);
 
 export default function App() {
   const isSavingCloudRef = useRef(false);
@@ -357,7 +361,7 @@ export default function App() {
   }, []);
 
   // Active View Tab: Viewer defaults to 'analytics', technicians to 'individual', admin to 'matrix'
-  const [activeTab, setActiveTab] = useState<'matrix' | 'by_ddd' | 'individual' | 'audit' | 'whatsapp_push' | 'analytics' | 'banco_horas'>(() => {
+  const [activeTab, setActiveTab] = useState<'matrix' | 'by_ddd' | 'individual' | 'audit' | 'whatsapp_push' | 'analytics' | 'banco_horas' | 'gestores'>(() => {
     if (
       currentUser?.role === 'viewer' ||
       (currentUser?.role as any) === 'leader' ||
@@ -763,8 +767,8 @@ export default function App() {
             escalasData.forEach((row: any) => {
               const techId = row.id_usuario;
               const date = row.data;
-              // Ignora e não carrega datas de meses que já passaram (< 2026-11)
-              if (!date || date.slice(0, 7) < '2026-11' || !techId) return;
+              // Nunca mistura a escala privada dos gestores (Rosemiro & William) na escala dos técnicos
+              if (!date || date.slice(0, 7) < '2026-11' || !techId || GESTOR_IDS.has(techId) || row.tipo_escala === 'gestores') return;
 
               const key = `${techId}__${date}`;
               // Como a consulta está ordenada por updated_at DESC, a primeira ocorrência é a mais recente
@@ -897,6 +901,7 @@ export default function App() {
         if (newRecord) {
           const techId = newRecord.id_usuario;
           const date = newRecord.data;
+          if (GESTOR_IDS.has(techId) || newRecord.tipo_escala === 'gestores') return;
           const rawShift = newRecord.legenda_dia;
           const shift = (rawShift === 'T' ? 'TB' : rawShift === 'F' ? 'FG' : rawShift || 'TB') as ShiftType;
           const notes = newRecord.horario;
@@ -1422,7 +1427,12 @@ export default function App() {
   const handleClearSchedule = useCallback(async () => {
     if (window.confirm('Deseja realmente apagar 100% da escala atual no banco de dados e na tela?')) {
       setSchedules({});
-      await supabase.from('escalas').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+      await supabase
+        .from('escalas')
+        .delete()
+        .neq('id', '00000000-0000-0000-0000-000000000000')
+        .neq('id_usuario', 'gestor-rosemiro')
+        .neq('id_usuario', 'gestor-william');
       try {
         localStorage.removeItem(STORAGE_KEY_SCHEDULE);
       } catch (e) {
@@ -1592,7 +1602,13 @@ export default function App() {
         const maxDate = allDates[allDates.length - 1];
 
         if (minDate && maxDate) {
-          await supabase.from('escalas').delete().gte('data', minDate).lte('data', maxDate);
+          await supabase
+            .from('escalas')
+            .delete()
+            .gte('data', minDate)
+            .lte('data', maxDate)
+            .neq('id_usuario', 'gestor-rosemiro')
+            .neq('id_usuario', 'gestor-william');
         }
 
         for (let i = 0; i < rows.length; i += 100) {
@@ -1804,15 +1820,367 @@ export default function App() {
     currentUser?.id === 'william-laiate' ||
     currentUser?.id === 'leader_william.rosalini.laiate';
   const isTechnician = !isAdmin && !isViewer;
+  const canAccessGestoresSchedule = isAdmin || isViewer;
+
+  // Private Gestores Profiles & Schedule State (Strictly Rosemiro & William)
+  const [gestoresProfiles, setGestoresProfiles] = useState<GestorProfile[]>(DEFAULT_GESTORES);
+  const [gestoresSchedules, setGestoresSchedules] = useState<Record<string, TechnicianSchedule>>({});
+  const isSavingGestoresCloudRef = useRef(false);
+
+  useEffect(() => {
+    if (!canAccessGestoresSchedule) {
+      // Never retain or load private leadership schedule when unauthorized
+      setGestoresSchedules({});
+      setGestoresProfiles(DEFAULT_GESTORES);
+      return;
+    }
+
+    // Hydrate from local cache first for instant display
+    try {
+      const savedProfiles = localStorage.getItem(STORAGE_KEY_GESTORES_PROFILES);
+      if (savedProfiles) {
+        const parsedProfiles = JSON.parse(savedProfiles);
+        if (Array.isArray(parsedProfiles) && parsedProfiles.length === 2) {
+          setGestoresProfiles(parsedProfiles);
+        }
+      }
+      const savedSched = localStorage.getItem(STORAGE_KEY_GESTORES_SCHEDULE);
+      if (savedSched) {
+        const parsedSched = JSON.parse(savedSched);
+        if (parsedSched && typeof parsedSched === 'object') {
+          setGestoresSchedules(parsedSched);
+        }
+      }
+    } catch (e) {
+      console.warn('Erro ao ler cache local da escala de gestores:', e);
+    }
+
+    const fetchGestoresSchedule = async () => {
+      try {
+        const { data, error } = await supabase
+          .from('escalas')
+          .select('*')
+          .in('id_usuario', ['gestor-rosemiro', 'gestor-william'])
+          .order('updated_at', { ascending: false });
+
+        if (!data || error) return;
+
+        const seen = new Set<string>();
+        const latestHours: Record<string, string> = {};
+
+        setGestoresSchedules(prev => {
+          const next: Record<string, TechnicianSchedule> = {
+            'gestor-rosemiro': { technicianId: 'gestor-rosemiro', days: { ...(prev['gestor-rosemiro']?.days || {}) } },
+            'gestor-william': { technicianId: 'gestor-william', days: { ...(prev['gestor-william']?.days || {}) } }
+          };
+
+          data.forEach((row: any) => {
+            const gId = row.id_usuario;
+            const dKey = row.data;
+            if (!gId || !dKey || !GESTOR_IDS.has(gId)) return;
+            const uniqueKey = `${gId}__${dKey}`;
+            if (seen.has(uniqueKey)) return;
+            seen.add(uniqueKey);
+
+            if (row.horario && !latestHours[gId]) {
+              latestHours[gId] = String(row.horario);
+            }
+
+            const rawShift = row.legenda_dia || 'TB';
+            const shift: ShiftType = rawShift === 'T' ? 'TB' : rawShift === 'F' ? 'FG' : rawShift;
+
+            next[gId].days[dKey] = {
+              date: dKey,
+              shift,
+              manualOverride: true,
+              notes: row.horario || undefined
+            };
+          });
+
+          safeSetStorageItem(STORAGE_KEY_GESTORES_SCHEDULE, JSON.stringify(next));
+          return next;
+        });
+
+        if (Object.keys(latestHours).length > 0) {
+          setGestoresProfiles(prev => {
+            const updated = prev.map(g => (latestHours[g.id] ? { ...g, shiftHours: latestHours[g.id] } : g));
+            safeSetStorageItem(STORAGE_KEY_GESTORES_PROFILES, JSON.stringify(updated));
+            return updated;
+          });
+        }
+      } catch (err) {
+        console.warn('Erro ao carregar escala privada de gestores:', err);
+      }
+    };
+
+    fetchGestoresSchedule();
+
+    const channel = supabase
+      .channel('realtime_gestores_sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'escalas' }, payload => {
+        if (isSavingGestoresCloudRef.current) return;
+        const row: any = payload.new;
+        if (!row || !GESTOR_IDS.has(row.id_usuario) || !row.data) return;
+
+        const gId = row.id_usuario as string;
+        const dKey = row.data as string;
+        const rawShift = row.legenda_dia || 'TB';
+        const shift: ShiftType = rawShift === 'T' ? 'TB' : rawShift === 'F' ? 'FG' : rawShift;
+
+        setGestoresSchedules(prev => {
+          const cur = prev[gId] || { technicianId: gId, days: {} };
+          const updated: Record<string, TechnicianSchedule> = {
+            ...prev,
+            [gId]: {
+              ...cur,
+              days: {
+                ...cur.days,
+                [dKey]: {
+                  date: dKey,
+                  shift,
+                  manualOverride: true,
+                  notes: row.horario || cur.days[dKey]?.notes
+                }
+              }
+            }
+          };
+          safeSetStorageItem(STORAGE_KEY_GESTORES_SCHEDULE, JSON.stringify(updated));
+          return updated;
+        });
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [canAccessGestoresSchedule, safeSetStorageItem]);
 
   useEffect(() => {
     if (!currentUser) return;
-    if (isViewer && activeTab !== 'analytics' && activeTab !== 'matrix') {
+    if (isViewer && activeTab !== 'analytics' && activeTab !== 'matrix' && activeTab !== 'gestores') {
       setActiveTab('analytics');
     } else if (isTechnician && activeTab !== 'individual' && activeTab !== 'banco_horas') {
       setActiveTab('individual');
     }
   }, [currentUser, isViewer, isTechnician, activeTab]);
+
+  // Handlers for Private Gestores Schedule (Rosemiro & William only)
+  const handleUpdateGestorShift = useCallback((gestorId: string, date: string, shift: ShiftType) => {
+    if (!canAccessGestoresSchedule || !GESTOR_IDS.has(gestorId)) return;
+
+    const gestor = gestoresProfiles.find(g => g.id === gestorId);
+
+    setGestoresSchedules(prev => {
+      const current = prev[gestorId] || { technicianId: gestorId, days: {} };
+      const next: Record<string, TechnicianSchedule> = {
+        ...prev,
+        [gestorId]: {
+          ...current,
+          days: {
+            ...current.days,
+            [date]: {
+              date,
+              shift,
+              manualOverride: true,
+              notes: gestor?.shiftHours
+            }
+          }
+        }
+      };
+      safeSetStorageItem(STORAGE_KEY_GESTORES_SCHEDULE, JSON.stringify(next));
+      return next;
+    });
+
+    (async () => {
+      try {
+        const sel = await supabase.from('escalas').select('id').match({ id_usuario: gestorId, data: date });
+        if (sel.data && sel.data.length > 0) {
+          await supabase.from('escalas').update({
+            legenda_dia: shift,
+            tipo_escala: 'gestores',
+            horario: gestor?.shiftHours || null,
+            updated_at: new Date().toISOString()
+          }).eq('id', sel.data[0].id);
+        } else {
+          await supabase.from('escalas').insert([{
+            id_usuario: gestorId,
+            data: date,
+            tipo_escala: 'gestores',
+            legenda_dia: shift,
+            horario: gestor?.shiftHours || null
+          }]);
+        }
+      } catch (err) {
+        console.warn('Erro ao atualizar turno privado de gestor no Supabase:', err);
+      }
+    })();
+  }, [canAccessGestoresSchedule, gestoresProfiles, safeSetStorageItem]);
+
+  const handleApplyGestorRangeShift = useCallback(async (
+    gestorId: string,
+    startDate: string,
+    endDate: string,
+    shift: ShiftType,
+    noteLabel?: string
+  ): Promise<number> => {
+    if (!canAccessGestoresSchedule || !GESTOR_IDS.has(gestorId) || !startDate || !endDate || endDate < startDate) {
+      return 0;
+    }
+
+    const rangeDates: string[] = [];
+    const cursor = parseDateKey(startDate);
+    const end = parseDateKey(endDate);
+    while (cursor <= end) {
+      rangeDates.push(formatDateKey(cursor));
+      cursor.setDate(cursor.getDate() + 1);
+    }
+    if (rangeDates.length === 0) return 0;
+
+    const gestor = gestoresProfiles.find(g => g.id === gestorId);
+
+    setGestoresSchedules(prev => {
+      const current = prev[gestorId] || { technicianId: gestorId, days: {} };
+      const updatedDays = { ...current.days };
+      for (const dKey of rangeDates) {
+        updatedDays[dKey] = {
+          date: dKey,
+          shift,
+          manualOverride: true,
+          notes: noteLabel || gestor?.shiftHours
+        };
+      }
+      const next = {
+        ...prev,
+        [gestorId]: { ...current, days: updatedDays }
+      };
+      safeSetStorageItem(STORAGE_KEY_GESTORES_SCHEDULE, JSON.stringify(next));
+      return next;
+    });
+
+    isSavingGestoresCloudRef.current = true;
+    try {
+      await supabase
+        .from('escalas')
+        .delete()
+        .eq('id_usuario', gestorId)
+        .gte('data', startDate)
+        .lte('data', endDate);
+
+      const rows = rangeDates.map(d => ({
+        id_usuario: gestorId,
+        data: d,
+        tipo_escala: 'gestores',
+        legenda_dia: shift,
+        horario: gestor?.shiftHours || null,
+        updated_at: new Date().toISOString()
+      }));
+
+      for (let i = 0; i < rows.length; i += 100) {
+        await supabase.from('escalas').insert(rows.slice(i, i + 100));
+      }
+      showToast(`✅ ${shift} salvo para ${gestor?.name} (${rangeDates.length} dia(s))!`);
+    } catch (err) {
+      console.warn('Erro ao salvar intervalo privado de gestor:', err);
+      showToast('⚠️ Alteração salva localmente; erro ao sincronizar nuvem.');
+    } finally {
+      isSavingGestoresCloudRef.current = false;
+    }
+
+    return rangeDates.length;
+  }, [canAccessGestoresSchedule, gestoresProfiles, safeSetStorageItem, showToast]);
+
+  const handleSaveGestoresAll = useCallback(async (overrideSchedules?: Record<string, TechnicianSchedule>, overrideProfiles?: GestorProfile[]) => {
+    if (!canAccessGestoresSchedule) return;
+    const schedToSave = overrideSchedules || gestoresSchedules;
+    const profilesToUse = overrideProfiles || gestoresProfiles;
+
+    safeSetStorageItem(STORAGE_KEY_GESTORES_SCHEDULE, JSON.stringify(schedToSave));
+    safeSetStorageItem(STORAGE_KEY_GESTORES_PROFILES, JSON.stringify(profilesToUse));
+
+    isSavingGestoresCloudRef.current = true;
+    try {
+      const rows: any[] = [];
+      for (const g of profilesToUse) {
+        const gDays = schedToSave[g.id]?.days;
+        if (!gDays) continue;
+        for (const [dKey, dayObj] of Object.entries(gDays)) {
+          if (!dKey || dKey.length !== 10) continue;
+          rows.push({
+            id_usuario: g.id,
+            data: dKey,
+            tipo_escala: 'gestores',
+            legenda_dia: dayObj?.shift || 'TB',
+            horario: g.shiftHours || null,
+            updated_at: new Date().toISOString()
+          });
+        }
+      }
+
+      if (rows.length > 0) {
+        const allDates = Array.from(new Set(rows.map(r => r.data))).sort();
+        const minDate = allDates[0];
+        const maxDate = allDates[allDates.length - 1];
+        if (minDate && maxDate) {
+          await supabase
+            .from('escalas')
+            .delete()
+            .in('id_usuario', ['gestor-rosemiro', 'gestor-william'])
+            .gte('data', minDate)
+            .lte('data', maxDate);
+        }
+
+        for (let i = 0; i < rows.length; i += 100) {
+          await supabase.from('escalas').insert(rows.slice(i, i + 100));
+        }
+      }
+
+      showToast('✅ Escala privada de Rosemiro & William salva na nuvem!');
+    } catch (err) {
+      console.error('Erro ao salvar escala de gestores:', err);
+      showToast('⚠️ Erro ao sincronizar escala de gestores na nuvem.');
+    } finally {
+      isSavingGestoresCloudRef.current = false;
+    }
+  }, [canAccessGestoresSchedule, gestoresSchedules, gestoresProfiles, safeSetStorageItem, showToast]);
+
+  const handleApplyGestor5x2Month = useCallback(async (monthKey: string) => {
+    if (!canAccessGestoresSchedule || !monthKey) return;
+    const monthDates = dates.filter(d => d.startsWith(monthKey));
+    if (monthDates.length === 0) return;
+
+    const nextSchedules: Record<string, TechnicianSchedule> = { ...gestoresSchedules };
+    for (const g of gestoresProfiles) {
+      const existingDays = { ...(nextSchedules[g.id]?.days || {}) };
+      for (const dKey of monthDates) {
+        const existing = existingDays[dKey]?.shift;
+        // Preserva férias/atestados/licenças já lançadas manualmente
+        if (existing && ['FR', 'A', 'LIC', 'LP', 'TR', 'FN', 'FM', 'FB', 'FP'].includes(existing)) {
+          continue;
+        }
+        const isFds = isSaturday(dKey) || isSunday(dKey);
+        existingDays[dKey] = {
+          date: dKey,
+          shift: isFds ? 'FD' : 'TB',
+          manualOverride: true,
+          notes: g.shiftHours
+        };
+      }
+      nextSchedules[g.id] = { technicianId: g.id, days: existingDays };
+    }
+
+    setGestoresSchedules(nextSchedules);
+    await handleSaveGestoresAll(nextSchedules, gestoresProfiles);
+  }, [canAccessGestoresSchedule, dates, gestoresSchedules, gestoresProfiles, handleSaveGestoresAll]);
+
+  const handleUpdateGestorHours = useCallback(async (gestorId: string, newHours: string) => {
+    if (!canAccessGestoresSchedule || !GESTOR_IDS.has(gestorId)) return;
+    const updatedProfiles = gestoresProfiles.map(g =>
+      g.id === gestorId ? { ...g, shiftHours: newHours } : g
+    );
+    setGestoresProfiles(updatedProfiles);
+    safeSetStorageItem(STORAGE_KEY_GESTORES_PROFILES, JSON.stringify(updatedProfiles));
+    await handleSaveGestoresAll(gestoresSchedules, updatedProfiles);
+  }, [canAccessGestoresSchedule, gestoresProfiles, gestoresSchedules, safeSetStorageItem, handleSaveGestoresAll]);
 
   // Handler: Save all changes to Supabase cloud
   const handleSave = useCallback(async () => {
@@ -1998,6 +2366,21 @@ export default function App() {
                 darkMode={darkMode}
               />
             )}
+
+            {activeTab === 'gestores' && canAccessGestoresSchedule && (
+              <GestoresScheduleView
+                gestores={gestoresProfiles}
+                schedules={gestoresSchedules}
+                dates={dates}
+                currentUserLabel={currentUser?.name || 'William Rosalini Laiate'}
+                darkMode={darkMode}
+                onUpdateShift={handleUpdateGestorShift}
+                onApplyRangeShift={handleApplyGestorRangeShift}
+                onApply5x2Month={handleApplyGestor5x2Month}
+                onUpdateShiftHours={handleUpdateGestorHours}
+                onSaveAll={() => handleSaveGestoresAll()}
+              />
+            )}
           </>
         )}
 
@@ -2096,6 +2479,21 @@ export default function App() {
                 auditResult={auditResult}
                 offRequests={offRequests}
                 darkMode={darkMode}
+              />
+            )}
+
+            {activeTab === 'gestores' && canAccessGestoresSchedule && (
+              <GestoresScheduleView
+                gestores={gestoresProfiles}
+                schedules={gestoresSchedules}
+                dates={dates}
+                currentUserLabel="Rosemiro de Almeida Silva"
+                darkMode={darkMode}
+                onUpdateShift={handleUpdateGestorShift}
+                onApplyRangeShift={handleApplyGestorRangeShift}
+                onApply5x2Month={handleApplyGestor5x2Month}
+                onUpdateShiftHours={handleUpdateGestorHours}
+                onSaveAll={() => handleSaveGestoresAll()}
               />
             )}
           </>

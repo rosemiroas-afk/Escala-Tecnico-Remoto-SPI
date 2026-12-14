@@ -23,7 +23,8 @@ import {
   BarChart3,
   Eye,
   FileText,
-  Clock
+  Clock,
+  Lock
 } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -32,11 +33,11 @@ interface HeaderProps {
   auditResult: AuditResult;
   offRequestsCount: number;
   pendingRequestsCount?: number;
-  activeTab: 'matrix' | 'by_ddd' | 'individual' | 'audit' | 'whatsapp_push' | 'analytics' | 'banco_horas';
+  activeTab: 'matrix' | 'by_ddd' | 'individual' | 'audit' | 'whatsapp_push' | 'analytics' | 'banco_horas' | 'gestores';
   currentUser: AppUser | null;
   darkMode: boolean;
   onToggleDarkMode: () => void;
-  onSelectTab: (tab: 'matrix' | 'by_ddd' | 'individual' | 'audit' | 'whatsapp_push' | 'analytics' | 'banco_horas') => void;
+  onSelectTab: (tab: 'matrix' | 'by_ddd' | 'individual' | 'audit' | 'whatsapp_push' | 'analytics' | 'banco_horas' | 'gestores') => void;
   onOpenGenerator: () => void;
   onOpenRequests: () => void;
   onOpenTeam: () => void;
@@ -487,6 +488,21 @@ export const Header: React.FC<HeaderProps> = ({
               <BarChart3 className="w-3.5 h-3.5 text-indigo-400" />
               <span>Dashboard & Análises</span>
             </button>
+
+            <button
+              onClick={() => onSelectTab('gestores')}
+              className={`py-1.5 px-3 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                activeTab === 'gestores'
+                  ? 'bg-indigo-600 text-white shadow-xs font-extrabold'
+                  : darkMode
+                  ? 'text-amber-300 hover:bg-slate-800 hover:text-amber-200 border border-amber-800/60'
+                  : 'text-indigo-800 bg-indigo-50/80 hover:bg-indigo-100 border border-indigo-200'
+              }`}
+              title="Escala Privada: Rosemiro de Almeida Silva & William Rosalini Laiate"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Escala Gestores</span>
+            </button>
           </div>
         </div>
       )}
@@ -522,6 +538,21 @@ export const Header: React.FC<HeaderProps> = ({
           >
             <Layers className="w-3.5 h-3.5" />
             <span>Matriz Completa</span>
+          </button>
+
+          <button
+            onClick={() => onSelectTab('gestores')}
+            className={`py-1.5 px-3 text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+              activeTab === 'gestores'
+                ? 'bg-indigo-600 text-white shadow-xs font-extrabold'
+                : darkMode
+                ? 'text-amber-300 hover:bg-slate-800 hover:text-amber-200 border border-amber-800/60'
+                : 'text-indigo-800 bg-indigo-50/80 hover:bg-indigo-100 border border-indigo-200'
+            }`}
+            title="Escala Privada: Rosemiro de Almeida Silva & William Rosalini Laiate"
+          >
+            <Lock className="w-3.5 h-3.5" />
+            <span>Escala Gestores</span>
           </button>
         </div>
       )}
