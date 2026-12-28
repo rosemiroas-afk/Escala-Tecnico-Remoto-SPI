@@ -150,10 +150,12 @@ export async function saveTechniciansBatch(techs: Technician[]): Promise<void> {
       const batch = writeBatch(db);
       for (const tech of techs.slice(i, i + 400)) {
         const id = sanitizeFirestoreId(tech.id, 'tech');
+        const dddNum = Number(tech.ddd);
+        const safeDdd = Number.isFinite(dddNum) && dddNum >= 11 && dddNum <= 99 ? Math.round(dddNum) : 13;
         const payload: Record<string, unknown> = {
           id,
           name: String(tech.name || 'Colaborador').slice(0, 120),
-          ddd: Number(tech.ddd || 13),
+          ddd: safeDdd,
           active: tech.active !== false,
           updatedAt: serverTimestamp(),
         };
@@ -203,16 +205,21 @@ export async function saveAppUsersBatch(users: AppUser[]): Promise<void> {
       const batch = writeBatch(db);
       for (const u of users.slice(i, i + 400)) {
         const id = sanitizeFirestoreId(u.id, 'user');
+        const rawPin = String(u.pin || '1234').trim();
+        const safePin = (rawPin.length >= 4 ? rawPin : '1234').slice(0, 40);
         const payload: Record<string, unknown> = {
           id,
           name: String(u.name || 'Usuário').slice(0, 120),
           role: u.role === 'admin' || u.role === 'viewer' ? u.role : 'technician',
-          pin: String(u.pin || '1234').slice(0, 40),
+          pin: safePin,
           isFirstLogin: Boolean(u.primeiro_acesso ?? u.isFirstLogin ?? false),
           updatedAt: serverTimestamp(),
         };
         if (u.technicianId) payload.technicianId = sanitizeFirestoreId(u.technicianId);
-        if (u.ddd !== undefined && !Number.isNaN(Number(u.ddd))) payload.ddd = Number(u.ddd);
+        const uDdd = Number(u.ddd);
+        if (u.ddd !== undefined && Number.isFinite(uDdd) && uDdd >= 11 && uDdd <= 99) {
+          payload.ddd = Math.round(uDdd);
+        }
         batch.set(doc(db, path, id), payload, { merge: true });
       }
       await batch.commit();
@@ -848,6 +855,7 @@ export async function saveAppDataStateCloud(
       .slice(0, 100);
 
     for (const tech of validTechs) {
+      const safeId = sanitizeFirestoreId(tech.id, 'tech');
       const sched = schedules[tech.id];
       if (!sched?.days) continue;
       const compactDays: Record<string, string> = {};
@@ -855,14 +863,16 @@ export async function saveAppDataStateCloud(
         if (!dKey || dKey.length !== 10 || dKey.slice(0, 7) < '2026-11') continue;
         compactDays[dKey] = String(dayObj?.shift || 'TB').slice(0, 6);
       }
-      schedulesCompact[tech.id] = compactDays;
+      schedulesCompact[safeId] = compactDays;
     }
 
     const techSummaries = validTechs.map((t) => {
+      const dddNum = Number(t.ddd);
+      const safeDdd = Number.isFinite(dddNum) && dddNum >= 11 && dddNum <= 99 ? Math.round(dddNum) : 13;
       const summary: Record<string, unknown> = {
         id: sanitizeFirestoreId(t.id, 'tech'),
         name: String(t.name || 'Colaborador').slice(0, 120),
-        ddd: Number(t.ddd || 13),
+        ddd: safeDdd,
         active: t.active !== false,
       };
       if (t.shiftHours) {
@@ -875,7 +885,7 @@ export async function saveAppDataStateCloud(
       regime: regime === '6x1' ? '6x1' : '5x2',
       schedulesCompact,
       technicians: techSummaries,
-      version: Date.now(),
+      version: Math.floor(Date.now()),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {

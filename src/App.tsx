@@ -36,7 +36,7 @@ import { BancoHorasModal } from './components/BancoHorasModal';
 import { BancoHorasView } from './components/BancoHorasView';
 import { GestoresScheduleView, DEFAULT_GESTORES, GestorProfile } from './components/GestoresScheduleView';
 import { normalizeBancoHorasRecord } from './utils/csvBancoHorasParser';
-import { Check, X } from 'lucide-react';
+import { AlertTriangle, Check, X } from 'lucide-react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import {
   auth,
@@ -1448,8 +1448,15 @@ export default function App() {
     techsList: Technician[],
     usersList: AppUser[]
   ) => {
-    if (!auth.currentUser) {
-      throw new Error('Conecte-se com Google (Firebase) para salvar na nuvem.');
+    const fbUser = auth.currentUser;
+    if (!fbUser) {
+      throw new Error('NOT_LOGGED_IN');
+    }
+    if (!fbUser.emailVerified) {
+      throw new Error('EMAIL_NOT_VERIFIED');
+    }
+    if (!isFirebaseAdminEmail(fbUser.email)) {
+      throw new Error(`WRONG_ACCOUNT:${fbUser.email || ''}`);
     }
     const regimeVal: '5x2' | '6x1' = currentRegime === '6x1' ? '6x1' : '5x2';
     isSavingCloudRef.current = true;
@@ -1930,16 +1937,51 @@ export default function App() {
 
   // Handler: Save all changes to Supabase cloud
   const handleSave = useCallback(async () => {
+    safeSetStorageItem(STORAGE_KEY_SCHEDULE, JSON.stringify(schedules));
     try {
       const currentRegime = period.regime || '6x1';
       await saveSchedulesToCloud(schedules, currentRegime, technicians, users);
 
-      safeSetStorageItem(STORAGE_KEY_SCHEDULE, JSON.stringify(schedules));
-
       showToast('✅ Escala salva com 100% de sucesso na nuvem!');
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error saving to Firebase:', err);
-      showToast('⚠️ Erro ao salvar no Firebase. Verifique se você está conectado com Google.');
+      const rawMsg = String(err?.message || err || '');
+
+      if (rawMsg === 'NOT_LOGGED_IN') {
+        showToast('⚠️ Clique em "Conectar Google" no topo da tela para salvar no Firebase.');
+        return;
+      }
+      if (rawMsg === 'EMAIL_NOT_VERIFIED') {
+        showToast('⚠️ Sua conta Google não está verificada. Entre com Rosemiro.A.S@gmail.com.');
+        return;
+      }
+      if (rawMsg.startsWith('WRONG_ACCOUNT:')) {
+        const email = rawMsg.slice('WRONG_ACCOUNT:'.length) || 'outra conta';
+        showToast(`⚠️ Conectado como ${email}. Clique em "Trocar Conta Google" e entre com Rosemiro.A.S@gmail.com.`);
+        return;
+      }
+
+      try {
+        const parsed = JSON.parse(rawMsg);
+        const detail = String(parsed?.error || '');
+        const failedPath = String(parsed?.path || 'Firebase');
+        if (detail.includes('Quota exceeded')) {
+          showToast('⚠️ Cota diária gratuita do Firebase atingida. Ela será renovada amanhã.');
+          return;
+        }
+        if (detail.toLowerCase().includes('permission') || detail.includes('PERMISSION_DENIED')) {
+          showToast(`⚠️ Permissão negada em "${failedPath}". Confirme login com Rosemiro.A.S@gmail.com.`);
+          return;
+        }
+        if (detail) {
+          showToast(`⚠️ Erro ao salvar em "${failedPath}": ${detail.slice(0, 90)}`);
+          return;
+        }
+      } catch {
+        // Non-JSON error
+      }
+
+      showToast('⚠️ Erro ao salvar no Firebase. Verifique se você está conectado com Rosemiro.A.S@gmail.com.');
     }
   }, [technicians, schedules, period.regime, users, saveSchedulesToCloud, showToast, safeSetStorageItem]);
 
@@ -1956,12 +1998,26 @@ export default function App() {
     }`}>
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed top-5 left-1/2 -translate-x-1/2 z-50 bg-emerald-600 text-white px-5 py-3 rounded-xl shadow-2xl flex items-center gap-2.5 text-xs sm:text-sm font-bold border border-emerald-400/30 backdrop-blur-xs animate-bounce">
-          <Check className="w-5 h-5 text-emerald-200 shrink-0" />
+        <div
+          className={`fixed top-5 left-1/2 -translate-x-1/2 z-50 text-white px-5 py-3 rounded-xl shadow-2xl flex items-center gap-2.5 text-xs sm:text-sm font-bold border backdrop-blur-xs max-w-[92vw] ${
+            toastMessage.includes('⚠️')
+              ? 'bg-rose-600 border-rose-400/40'
+              : 'bg-emerald-600 border-emerald-400/30 animate-bounce'
+          }`}
+        >
+          {toastMessage.includes('⚠️') ? (
+            <AlertTriangle className="w-5 h-5 text-rose-100 shrink-0" />
+          ) : (
+            <Check className="w-5 h-5 text-emerald-200 shrink-0" />
+          )}
           <span>{toastMessage}</span>
           <button
             onClick={() => setToastMessage(null)}
-            className="ml-3 hover:bg-emerald-700/80 p-1 rounded-lg text-emerald-100 transition-colors"
+            className={`ml-3 p-1 rounded-lg transition-colors cursor-pointer ${
+              toastMessage.includes('⚠️')
+                ? 'hover:bg-rose-700/80 text-rose-100'
+                : 'hover:bg-emerald-700/80 text-emerald-100'
+            }`}
           >
             <X className="w-4 h-4" />
           </button>
@@ -1987,6 +2043,10 @@ export default function App() {
         onOpenBancoHorasModal={() => setIsBancoHorasModalOpen(true)}
         onExportExcel={handleExportExcel}
         onLogout={handleLogout}
+        firebaseUserEmail={firebaseUser?.email || null}
+        isFirebaseAdmin={Boolean(firebaseUser?.emailVerified && isFirebaseAdminEmail(firebaseUser?.email))}
+        firebaseAuthLoading={firebaseAuthLoading}
+        onGoogleLogin={handleGoogleLogin}
       />
 
       {/* Main Content Area */}

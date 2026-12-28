@@ -46,6 +46,10 @@ interface HeaderProps {
   onOpenBancoHorasModal?: () => void;
   onExportExcel: () => void;
   onLogout: () => void;
+  firebaseUserEmail?: string | null;
+  isFirebaseAdmin?: boolean;
+  firebaseAuthLoading?: boolean;
+  onGoogleLogin?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -65,7 +69,11 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenAtestado,
   onOpenBancoHorasModal,
   onExportExcel,
-  onLogout
+  onLogout,
+  firebaseUserEmail,
+  isFirebaseAdmin = false,
+  firebaseAuthLoading = false,
+  onGoogleLogin
 }) => {
   const now = new Date();
   const curMonth = now.getMonth();
@@ -174,6 +182,33 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             )}
           </div>
+
+          {/* Direct Google / Firebase Cloud Connection Button */}
+          {onGoogleLogin && (!firebaseUserEmail || (isAdmin && !isFirebaseAdmin)) && (
+            <button
+              onClick={onGoogleLogin}
+              disabled={firebaseAuthLoading}
+              className={`px-2.5 py-1 sm:px-3 sm:py-1.5 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-60 ${
+                darkMode
+                  ? 'bg-amber-950/70 hover:bg-amber-900/80 text-amber-300 border-amber-700'
+                  : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+              }`}
+              title={
+                firebaseUserEmail
+                  ? `Conectado como ${firebaseUserEmail}. Clique para entrar com a conta Admin (Rosemiro.A.S@gmail.com) e salvar no Firebase.`
+                  : 'Conectar sua conta Google para sincronizar e salvar no Firebase'
+              }
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>
+                {firebaseAuthLoading
+                  ? 'Conectando...'
+                  : firebaseUserEmail
+                  ? 'Trocar Conta Google'
+                  : 'Conectar Google'}
+              </span>
+            </button>
+          )}
 
           {/* Admin Controls */}
           {isAdmin && (

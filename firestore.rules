@@ -331,11 +331,12 @@ service cloud.firestore {
     // Single-document real-time team schedule snapshot (appData/state)
     // Never stores gestoresSchedules, atestados, or user PINs.
     match /appData/{docId} {
-      allow get: if isVerified() && docId == 'state';
+      allow get: if isVerified() && isValidId(docId) && docId == 'state';
       allow list: if false;
-      allow create: if isAdmin() && docId == 'state' && isValidAppDataState(incoming());
-      allow update: if isAdmin() && docId == 'state' && isValidAppDataState(incoming()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['regime', 'schedulesCompact', 'technicians', 'version', 'updatedAt']);
+      allow create: if isVerified() && isValidId(docId) && docId == 'state' && isValidAppDataState(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidId(docId) && docId == 'state' && isValidAppDataState(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['regime', 'schedulesCompact', 'technicians', 'version', 'updatedAt']) &&
+        isAdmin();
       allow delete: if false;
     }
   }
