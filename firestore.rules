@@ -186,8 +186,10 @@ service cloud.firestore {
           data.technicians.size() <= 100 &&
           (data.technicians.size() == 0 || data.technicians[0] is map)
         )) &&
-        data.version is number && data.version >= 0 &&
-        data.updatedAt == request.time;
+        (data.version is int || data.version is float) && data.version >= 0 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt >= request.time - duration.value(10, 's') &&
+        data.updatedAt <= request.time + duration.value(10, 's');
     }
 
     // ---- Collection Rules ----
@@ -335,7 +337,8 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isVerified() && isValidId(docId) && docId == 'state' && isValidAppDataState(incoming()) && isAdmin();
       allow update: if isVerified() && isValidId(docId) && docId == 'state' && isValidAppDataState(incoming()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['regime', 'schedulesCompact', 'technicians', 'version', 'updatedAt']) &&
+        incoming().diff(existing()).addedKeys().hasOnly(['regime', 'schedulesCompact', 'technicians', 'version', 'updatedAt']) &&
+        incoming().diff(existing()).changedKeys().hasOnly(['regime', 'schedulesCompact', 'technicians', 'version', 'updatedAt']) &&
         isAdmin();
       allow delete: if false;
     }
