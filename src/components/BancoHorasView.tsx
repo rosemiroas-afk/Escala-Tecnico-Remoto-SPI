@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { BancoHorasRecord, AppUser, Technician } from '../types';
 import { hmToMin, formatHM, normalizeBancoHorasRecord, isCollaboratorNameMatch } from '../utils/csvBancoHorasParser';
-import { supabase } from '../supabase';
+import { fetchBancoHorasCloud } from '../services/firestoreService';
+import { auth } from '../firebase';
 import {
   Clock,
   AlertTriangle,
@@ -76,23 +77,25 @@ export const BancoHorasView: React.FC<BancoHorasViewProps> = ({
 
   const isAdmin = currentUser?.role === 'admin';
 
-  // 1. CARREGAMENTO DIRETO DO SUPABASE E ATUALIZAÇÃO EM TEMPO REAL
-  const carregarBancoHorasSupabase = useCallback(async () => {
+  // 1. CARREGAMENTO DIRETO DO FIREBASE FIRESTORE (com cache local para economia de cota)
+  const carregarBancoHorasFirebase = useCallback(async () => {
     setIsLoadingCloud(true);
     try {
-      const { data, error } = await supabase
-        .from('banco_horas')
-        .select('*');
-
-      if (data && Array.isArray(data) && !error && data.length > 0) {
-        const normalized = data.map(normalizeBancoHorasRecord);
-        setRecords(normalized);
-        try {
-          localStorage.setItem('escalamaster_banco_horas_v1', JSON.stringify(normalized));
-        } catch (e) {
-          console.warn('Erro ao salvar no localStorage', e);
+      if (auth.currentUser) {
+        const data = await fetchBancoHorasCloud();
+        if (data && data.length > 0) {
+          const normalized = data.map(normalizeBancoHorasRecord);
+          setRecords(normalized);
+          try {
+            localStorage.setItem('escalamaster_banco_horas_v1', JSON.stringify(normalized));
+          } catch (e) {
+            console.warn('Erro ao salvar no localStorage', e);
+          }
+          return;
         }
-      } else if (initialRecords && initialRecords.length > 0) {
+      }
+
+      if (initialRecords && initialRecords.length > 0) {
         setRecords(initialRecords);
       } else {
         try {
@@ -108,7 +111,7 @@ export const BancoHorasView: React.FC<BancoHorasViewProps> = ({
         }
       }
     } catch (err) {
-      console.warn('Erro ao carregar banco_horas diretamente do Supabase:', err);
+      console.warn('Erro ao carregar bancoHoras do Firebase:', err);
       if (initialRecords && initialRecords.length > 0) {
         setRecords(initialRecords);
       }
@@ -124,37 +127,16 @@ export const BancoHorasView: React.FC<BancoHorasViewProps> = ({
     }
   }, [initialRecords]);
 
-  // Carregamento inicial do banco e inscrição no Realtime Channel do Supabase
+  // Ouvinte de atualização local após upload de planilha
   useEffect(() => {
-    carregarBancoHorasSupabase();
-
     const handleCustomUpdate = () => {
-      carregarBancoHorasSupabase();
+      carregarBancoHorasFirebase();
     };
     window.addEventListener('banco-horas-updated', handleCustomUpdate);
-
-    const channelName = `realtime-banco-horas-${Math.random().toString(36).substring(2, 8)}`;
-    const channel = supabase
-      .channel(channelName)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'banco_horas'
-        },
-        () => {
-          // Atualiza instantaneamente a tela com os dados mais recentes do Supabase
-          carregarBancoHorasSupabase();
-        }
-      )
-      .subscribe();
-
     return () => {
       window.removeEventListener('banco-horas-updated', handleCustomUpdate);
-      supabase.removeChannel(channel);
     };
-  }, [carregarBancoHorasSupabase]);
+  }, [carregarBancoHorasFirebase]);
 
   // Identifica o técnico logado se for visão de colaborador
   const loggedTech = useMemo(() => {
@@ -483,7 +465,7 @@ export const BancoHorasView: React.FC<BancoHorasViewProps> = ({
             <div>
               <h2 className="text-lg font-black tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
                 <Users className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                <span>Banco de Horas Geral — Consolidado Supabase Cloud</span>
+                <span>Banco de Horas Geral — Consolidado Firebase Cloud</span>
               </h2>
               <p className={`text-xs ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                 Indexação direta da coluna 'descricao' em tempo real ({collaboratorsSummary.length} técnicos mapeados)
@@ -492,7 +474,7 @@ export const BancoHorasView: React.FC<BancoHorasViewProps> = ({
 
             <button
               type="button"
-              onClick={carregarBancoHorasSupabase}
+              onClick={carregarBancoHorasFirebase}
               disabled={isLoadingCloud}
               className={`px-3 py-1.5 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs ${
                 darkMode ? 'border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200' : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
@@ -787,7 +769,7 @@ export const BancoHorasView: React.FC<BancoHorasViewProps> = ({
             </div>
             <div>
               <span className="text-[10px] sm:text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                VISUALIZANDO TÉCNICO SELECIONADO (SINCRONIZADO SUPABASE):
+                VISUALIZANDO TÉCNICO SELECIONADO (SINCRONIZADO FIREBASE):
               </span>
               <span className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white flex items-center gap-2">
                 <span>Extrato do Banco de Horas — {currentTech ? currentTech.name : (currentUser?.name || 'Colaborador')}</span>
@@ -936,7 +918,7 @@ export const BancoHorasView: React.FC<BancoHorasViewProps> = ({
                 <span>Extrato Detalhado de Lançamentos</span>
               </h3>
               <p className={`text-xs ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                Lançamentos registrados no Supabase com coloração baseada na coluna 'descricao'
+                Lançamentos registrados no Firebase com coloração baseada na coluna 'descricao'
               </p>
             </div>
 

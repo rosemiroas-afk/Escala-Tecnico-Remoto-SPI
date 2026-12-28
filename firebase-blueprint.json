@@ -2,60 +2,221 @@
   "entities": {
     "Technician": {
       "title": "Technician",
-      "description": "Technician profile",
+      "description": "Remote field technician profile in the SPI roster",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "name": { "type": "string", "maxLength": 100 },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "ddd": { "type": "number" },
         "active": { "type": "boolean" },
+        "shiftHours": { "type": "string", "maxLength": 60 },
         "phone": { "type": "string", "maxLength": 30 },
-        "notes": { "type": "string", "maxLength": 500 }
+        "notes": { "type": "string", "maxLength": 500 },
+        "customColor": { "type": "string", "maxLength": 30 },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "name", "ddd", "active"]
     },
+    "AppUser": {
+      "title": "AppUser",
+      "description": "Application user account with PIN and role metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "technician", "viewer"] },
+        "pin": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "isFirstLogin": { "type": "boolean" },
+        "technicianId": { "type": "string", "maxLength": 128 },
+        "authUid": { "type": "string", "maxLength": 128 },
+        "ddd": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "role", "pin", "isFirstLogin"]
+    },
+    "MonthSchedule": {
+      "title": "MonthSchedule",
+      "description": "Monthly schedule document for a single technician (1 doc per month per technician for low read/write usage)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "technicianId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "monthKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$", "maxLength": 7 },
+        "regime": { "type": "string", "enum": ["5x2", "6x1"] },
+        "shiftHours": { "type": "string", "maxLength": 60 },
+        "days": { "type": "object", "description": "Map of YYYY-MM-DD to day shift entry (max 35 entries)" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "technicianId", "monthKey", "regime", "days", "updatedAt"]
+    },
     "OffRequest": {
       "title": "OffRequest",
-      "description": "Time off request by technician",
+      "description": "Technician time-off request",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "technicianId": { "type": "string", "maxLength": 128 },
-        "date": { "type": "string", "maxLength": 20 },
-        "reasonCategory": { "type": "string", "maxLength": 50 },
-        "priority": { "type": "string", "maxLength": 20 },
-        "createdAt": { "type": "string", "maxLength": 30 },
-        "status": { "type": "string", "maxLength": 30 }
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "technicianId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "technicianName": { "type": "string", "maxLength": 120 },
+        "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", "maxLength": 10 },
+        "reasonCategory": { "type": "string", "enum": ["casamento", "medico", "aniversario", "pessoal", "outro"] },
+        "notes": { "type": "array", "description": "Bounded list of note strings (max 20)" },
+        "priority": { "type": "string", "enum": ["alta", "media", "baixa"] },
+        "status": { "type": "string", "enum": ["pendente", "aprovado", "atendido", "recusado", "reprovado", "parcial", "conflito"] },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "technicianId", "date", "status"]
+      "required": ["id", "technicianId", "date", "reasonCategory", "notes", "priority", "status", "createdByUid", "createdAt"]
     },
-    "User": {
-      "title": "User",
-      "description": "App user account",
+    "Atestado": {
+      "title": "Atestado",
+      "description": "Private medical certificate uploaded by a technician or admin",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "name": { "type": "string", "maxLength": 100 },
-        "role": { "type": "string", "maxLength": 30 },
-        "pin": { "type": "string", "maxLength": 20 },
-        "isFirstLogin": { "type": "boolean" },
-        "technicianId": { "type": "string", "maxLength": 128 }
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "technicianId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "technicianName": { "type": "string", "maxLength": 120 },
+        "ddd": { "type": "number" },
+        "dataAtestado": { "type": "string", "maxLength": 10 },
+        "mesReferencia": { "type": "string", "maxLength": 20 },
+        "diasAfastamento": { "type": "number" },
+        "medicoOuClinica": { "type": "string", "maxLength": 160 },
+        "cid": { "type": "string", "maxLength": 40 },
+        "observacoes": { "type": "string", "maxLength": 500 },
+        "fileName": { "type": "string", "maxLength": 180 },
+        "fileType": { "type": "string", "maxLength": 100 },
+        "fileData": { "type": "string", "maxLength": 750000 },
+        "fileSize": { "type": "number" },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "name", "role"]
+      "required": ["id", "technicianId", "technicianName", "ddd", "dataAtestado", "mesReferencia", "diasAfastamento", "fileName", "fileType", "createdByUid", "createdAt"]
+    },
+    "BancoHoras": {
+      "title": "BancoHoras",
+      "description": "Time bank balance entry imported from spreadsheet",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "matricula": { "type": "string", "maxLength": 60 },
+        "nome_colaborador": { "type": "string", "maxLength": 140 },
+        "cargo": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "maxLength": 40 },
+        "descricao": { "type": "string", "maxLength": 240 },
+        "data_realizacao": { "type": "string", "maxLength": 20 },
+        "data_vencimento": { "type": "string", "maxLength": 20 },
+        "saldo_compensar": { "type": "string", "maxLength": 30 },
+        "a_vencer_em_dias": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "matricula", "nome_colaborador", "status", "saldo_compensar", "a_vencer_em_dias", "updatedAt"]
+    },
+    "GestorAccessConfig": {
+      "title": "GestorAccessConfig",
+      "description": "Allowlist config granting William verified Google email access to private leadership schedule",
+      "type": "object",
+      "properties": {
+        "williamEmail": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["williamEmail", "updatedAt"]
+    },
+    "GestorProfile": {
+      "title": "GestorProfile",
+      "description": "Private leadership profile (Rosemiro or William)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["gestor-rosemiro", "gestor-william"] },
+        "name": { "type": "string", "maxLength": 120 },
+        "roleLabel": { "type": "string", "maxLength": 80 },
+        "ddd": { "type": "number" },
+        "shiftHours": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "roleLabel", "ddd", "shiftHours", "updatedAt"]
+    },
+    "GestorMonthSchedule": {
+      "title": "GestorMonthSchedule",
+      "description": "Private monthly schedule strictly isolated to Rosemiro and William",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gestorId": { "type": "string", "enum": ["gestor-rosemiro", "gestor-william"] },
+        "monthKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}$", "maxLength": 7 },
+        "shiftHours": { "type": "string", "maxLength": 60 },
+        "days": { "type": "object", "description": "Map of YYYY-MM-DD to day shift entry (max 35 entries)" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "gestorId", "monthKey", "days", "updatedAt"]
+    },
+    "SystemConfig": {
+      "title": "SystemConfig",
+      "description": "Global schedule configuration (current regime, period metadata)",
+      "type": "object",
+      "properties": {
+        "regime": { "type": "string", "enum": ["5x2", "6x1"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["regime", "updatedAt"]
+    },
+    "AppDataState": {
+      "title": "AppDataState",
+      "description": "Compact public-to-team schedule state snapshot at appData/state for single-read real-time sync (never contains gestores, atestados, or PINs)",
+      "type": "object",
+      "properties": {
+        "regime": { "type": "string", "enum": ["5x2", "6x1"] },
+        "schedulesCompact": { "type": "object", "description": "Map of techId -> { YYYY-MM-DD: shiftCode }" },
+        "technicians": { "type": "array", "description": "Bounded list (<= 100) of non-PII technician roster summaries" },
+        "version": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["regime", "schedulesCompact", "version", "updatedAt"]
     }
   },
   "firestore": {
     "/technicians/{technicianId}": {
       "schema": { "$ref": "#/entities/Technician" },
-      "description": "Technicians collection"
+      "description": "Active and inactive technicians roster"
+    },
+    "/appUsers/{userId}": {
+      "schema": { "$ref": "#/entities/AppUser" },
+      "description": "Application user accounts and PIN metadata (restricted to owner or admin)"
+    },
+    "/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/MonthSchedule" },
+      "description": "Technician monthly schedule maps keyed by YYYY-MM_techId"
     },
     "/offRequests/{requestId}": {
       "schema": { "$ref": "#/entities/OffRequest" },
-      "description": "Off requests collection"
+      "description": "Time-off requests submitted by technicians"
     },
-    "/users/{userId}": {
-      "schema": { "$ref": "#/entities/User" },
-      "description": "Users collection"
+    "/atestados/{atestadoId}": {
+      "schema": { "$ref": "#/entities/Atestado" },
+      "description": "Medical certificates isolated to owner or admin"
+    },
+    "/bancoHoras/{recordId}": {
+      "schema": { "$ref": "#/entities/BancoHoras" },
+      "description": "Time bank balance entries imported from CSV/Excel"
+    },
+    "/gestorAccess/{configId}": {
+      "schema": { "$ref": "#/entities/GestorAccessConfig" },
+      "description": "Admin-only allowlist config defining William verified Google email"
+    },
+    "/gestoresProfiles/{gestorId}": {
+      "schema": { "$ref": "#/entities/GestorProfile" },
+      "description": "Private leadership profiles accessible exclusively to Rosemiro and William"
+    },
+    "/gestoresSchedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/GestorMonthSchedule" },
+      "description": "Private leadership schedule accessible exclusively to Rosemiro and William"
+    },
+    "/config/{configId}": {
+      "schema": { "$ref": "#/entities/SystemConfig" },
+      "description": "Schedule global regime configuration"
+    },
+    "/appData/{docId}": {
+      "schema": { "$ref": "#/entities/AppDataState" },
+      "description": "Single-document real-time team schedule snapshot (appData/state)"
     }
   }
 }

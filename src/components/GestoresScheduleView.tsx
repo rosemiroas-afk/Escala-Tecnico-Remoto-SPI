@@ -65,6 +65,9 @@ interface GestoresScheduleViewProps {
   onApply5x2Month: (monthKey: string) => Promise<void> | void;
   onUpdateShiftHours: (gestorId: string, newHours: string) => Promise<void> | void;
   onSaveAll: () => Promise<void> | void;
+  isAdmin?: boolean;
+  williamEmail?: string;
+  onSaveWilliamEmail?: (email: string) => Promise<void> | void;
 }
 
 interface ActiveCellPicker {
@@ -86,8 +89,17 @@ export const GestoresScheduleView: React.FC<GestoresScheduleViewProps> = ({
   onApplyRangeShift,
   onApply5x2Month,
   onUpdateShiftHours,
-  onSaveAll
+  onSaveAll,
+  isAdmin = false,
+  williamEmail = '',
+  onSaveWilliamEmail
 }) => {
+  const [williamEmailInput, setWilliamEmailInput] = useState<string>(williamEmail || '');
+  const [isSavingEmail, setIsSavingEmail] = useState<boolean>(false);
+
+  useEffect(() => {
+    setWilliamEmailInput(williamEmail || '');
+  }, [williamEmail]);
   const [activeCurrentMonthKey, activeNextMonthKey] = useMemo(() => getCurrentAndNextMonthKeys(), []);
 
   const scopedDates = useMemo(() => {
@@ -339,6 +351,36 @@ export const GestoresScheduleView: React.FC<GestoresScheduleViewProps> = ({
             <p className={`text-xs mt-0.5 ${darkMode ? 'text-slate-400' : 'text-slate-600'}`}>
               Logado como <strong>{currentUserLabel}</strong>. Somente Rosemiro de Almeida Silva e William Rosalini Laiate visualizam e editam esta escala.
             </p>
+            {isAdmin && onSaveWilliamEmail && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <input
+                  type="email"
+                  value={williamEmailInput}
+                  onChange={e => setWilliamEmailInput(e.target.value)}
+                  placeholder="E-mail Google do William (ex: william@gmail.com)"
+                  className={`text-xs px-2.5 py-1 rounded-lg border w-64 max-w-full ${
+                    darkMode
+                      ? 'bg-slate-800 border-slate-700 text-slate-100 placeholder-slate-400'
+                      : 'bg-white border-indigo-200 text-slate-800 placeholder-slate-400'
+                  }`}
+                />
+                <button
+                  type="button"
+                  disabled={isSavingEmail}
+                  onClick={async () => {
+                    setIsSavingEmail(true);
+                    try {
+                      await onSaveWilliamEmail(williamEmailInput.trim());
+                    } finally {
+                      setIsSavingEmail(false);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingEmail ? 'Salvando...' : 'Autorizar E-mail William'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

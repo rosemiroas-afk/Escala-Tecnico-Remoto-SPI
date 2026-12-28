@@ -482,7 +482,7 @@ export const RosterTable: React.FC<RosterTableProps> = ({
                   }
                 }}
                 className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-xs"
-                title="Salvar alterações no Supabase"
+                title="Salvar alterações no Firebase"
               >
                 <Check className="w-3.5 h-3.5 text-white" />
                 <span>Salvar Escala</span>

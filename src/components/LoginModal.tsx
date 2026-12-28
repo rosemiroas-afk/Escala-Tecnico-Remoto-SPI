@@ -9,6 +9,10 @@ interface LoginModalProps {
   technicians: Technician[];
   onLogin: (user: AppUser) => void;
   onUpdateUserPin: (userId: string, newPin: string) => void;
+  onGoogleLogin?: () => Promise<void>;
+  firebaseUserEmail?: string | null;
+  firebaseAuthError?: string | null;
+  firebaseAuthLoading?: boolean;
 }
 
 export const LoginModal: React.FC<LoginModalProps> = ({
@@ -16,7 +20,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   users,
   technicians,
   onLogin,
-  onUpdateUserPin
+  onUpdateUserPin,
+  onGoogleLogin,
+  firebaseUserEmail,
+  firebaseAuthError,
+  firebaseAuthLoading
 }) => {
   const [selectedUserId, setSelectedUserId] = useState<string>('admin');
   const [enteredPin, setEnteredPin] = useState<string>('');
@@ -126,6 +134,32 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
         {/* Form Body */}
         <div className="p-6">
+          {!isChangingPassword && onGoogleLogin && (
+            <div className="mb-4 pb-4 border-b border-slate-200 dark:border-slate-800 space-y-2">
+              {firebaseUserEmail ? (
+                <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 rounded-xl text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    Firebase conectado: <strong>{firebaseUserEmail}</strong>
+                  </span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onGoogleLogin}
+                  disabled={firebaseAuthLoading}
+                  className="w-full py-2.5 px-4 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-600 rounded-xl text-xs font-bold shadow-xs flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-60"
+                >
+                  <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>{firebaseAuthLoading ? 'Conectando ao Firebase...' : 'Entrar com Google (Nuvem Firebase)'}</span>
+                </button>
+              )}
+              {firebaseAuthError && (
+                <p className="text-[11px] text-rose-600 dark:text-rose-400">{firebaseAuthError}</p>
+              )}
+            </div>
+          )}
+
           {!isChangingPassword ? (
             /* Standard Login Step */
             <form onSubmit={handleLoginSubmit} className="space-y-4">

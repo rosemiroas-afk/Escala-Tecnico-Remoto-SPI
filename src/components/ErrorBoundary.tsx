@@ -1,67 +1,67 @@
-import React, { Component, ErrorInfo, ReactNode } from 'react';
+import React from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
 
-interface Props {
-  children: ReactNode;
-  fallback?: ReactNode;
-}
-
-interface State {
+interface ErrorBoundaryState {
   hasError: boolean;
-  error: Error | null;
+  message: string;
 }
 
-export class ErrorBoundary extends Component<Props, State> {
-  public state: State = {
-    hasError: false,
-    error: null
-  };
-
-  public static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error };
+export class ErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
   }
 
-  public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('ErrorBoundary caught an error:', error, errorInfo);
-  }
-
-  private handleReset = () => {
-    this.setState({ hasError: false, error: null });
-    window.location.reload();
-  };
-
-  public render() {
-    if (this.state.hasError) {
-      if (this.props.fallback) {
-        return this.props.fallback;
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    let message = 'Ocorreu um erro inesperado ao carregar os dados.';
+    try {
+      const parsed = JSON.parse(error.message);
+      if (parsed?.error) {
+        if (String(parsed.error).includes('Quota exceeded')) {
+          message = 'Limite diário gratuito do Firebase Firestore atingido. A cota é renovada automaticamente à meia-noite (horário do Pacífico).';
+        } else if (String(parsed.error).includes('Missing or insufficient permissions')) {
+          message = `Permissão negada no Firebase para a operação (${parsed.operationType || 'acesso'}) em ${parsed.path || 'coleção'}. Faça login com uma conta Google autorizada.`;
+        } else {
+          message = String(parsed.error);
+        }
       }
+    } catch {
+      if (error?.message) {
+        message = error.message;
+      }
+    }
+    return { hasError: true, message };
+  }
 
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('App ErrorBoundary:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-slate-50 dark:bg-slate-900 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-800 rounded-2xl p-6 max-w-md w-full shadow-xl border border-slate-200 dark:border-slate-700 text-center space-y-4">
-            <div className="w-12 h-12 rounded-full bg-rose-100 dark:bg-rose-950 flex items-center justify-center text-rose-600 mx-auto">
-              <AlertTriangle className="w-6 h-6" />
+        <div className="min-h-screen flex items-center justify-center bg-slate-100 p-4">
+          <div className="max-w-md w-full bg-white rounded-3xl border border-rose-200 shadow-xl p-6 text-center space-y-4">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center">
+              <AlertTriangle className="w-7 h-7" />
             </div>
-            <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                Ocorreu uma instabilidade na interface
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                {this.state.error?.message || 'Erro inesperado ao renderizar o componente.'}
-              </p>
-            </div>
+            <h2 className="text-lg font-black text-slate-900">Ops! Problema de conexão ou permissão</h2>
+            <p className="text-xs text-slate-600 leading-relaxed">{this.state.message}</p>
             <button
-              onClick={this.handleReset}
-              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl inline-flex items-center gap-2 cursor-pointer"
             >
               <RefreshCw className="w-4 h-4" />
-              Recarregar Aplicação
+              <span>Recarregar Aplicativo</span>
             </button>
           </div>
         </div>
       );
     }
-
     return this.props.children;
   }
 }

@@ -1,60 +1,342 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Global default-deny safety net
     match /{document=**} {
       allow read, write: if false;
     }
 
+    // ---- Global Security Primitives ----
     function isValidId(id) {
-      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isSignedIn() {
-      return request.auth != null;
+    function incoming() {
+      return request.resource.data;
     }
 
+    function existing() {
+      return resource.data;
+    }
+
+    function isVerified() {
+      return request.auth != null &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        ('email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'rosemiro.a.s@gmail.com') ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isWilliam() {
+      return isVerified() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/gestorAccess/config) &&
+        get(/databases/$(database)/documents/gestorAccess/config).data.williamEmail is string &&
+        get(/databases/$(database)/documents/gestorAccess/config).data.williamEmail.size() > 3 &&
+        request.auth.token.email.lower() == get(/databases/$(database)/documents/gestorAccess/config).data.williamEmail.lower();
+    }
+
+    function isGestor() {
+      return isAdmin() || isWilliam();
+    }
+
+    // ---- Entity Validation Blueprints ----
     function isValidTechnician(data) {
       return data.keys().hasAll(['id', 'name', 'ddd', 'active']) &&
-             data.keys().hasOnly(['id', 'name', 'ddd', 'active', 'phone', 'notes', 'customColor', 'shiftHours']) &&
-             data.id is string && data.id.size() <= 128 &&
-             data.name is string && data.name.size() <= 100 &&
-             data.ddd is number &&
-             data.active is bool;
+        data.keys().hasOnly(['id', 'name', 'ddd', 'active', 'shiftHours', 'phone', 'notes', 'customColor', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.ddd is number && data.ddd >= 11 && data.ddd <= 99 &&
+        data.active is bool &&
+        (!('shiftHours' in data) || (data.shiftHours is string && data.shiftHours.size() <= 60)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('customColor' in data) || (data.customColor is string && data.customColor.size() <= 30)) &&
+        (!('updatedAt' in data) || data.updatedAt == request.time);
+    }
+
+    function isValidAppUser(data) {
+      return data.keys().hasAll(['id', 'name', 'role', 'pin', 'isFirstLogin']) &&
+        data.keys().hasOnly(['id', 'name', 'role', 'pin', 'isFirstLogin', 'technicianId', 'authUid', 'ddd', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.role in ['admin', 'technician', 'viewer'] &&
+        data.pin is string && data.pin.size() >= 4 && data.pin.size() <= 40 &&
+        data.isFirstLogin is bool &&
+        (!('technicianId' in data) || (data.technicianId is string && data.technicianId.size() <= 128)) &&
+        (!('authUid' in data) || (data.authUid is string && data.authUid.size() <= 128)) &&
+        (!('ddd' in data) || (data.ddd is number && data.ddd >= 11 && data.ddd <= 99)) &&
+        (!('updatedAt' in data) || data.updatedAt == request.time);
+    }
+
+    function isValidMonthSchedule(data) {
+      return data.keys().hasAll(['id', 'technicianId', 'monthKey', 'regime', 'days', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'technicianId', 'monthKey', 'regime', 'shiftHours', 'days', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.technicianId) &&
+        data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
+        data.regime in ['5x2', '6x1'] &&
+        (!('shiftHours' in data) || (data.shiftHours is string && data.shiftHours.size() <= 60)) &&
+        data.days is map && data.days.size() <= 35 &&
+        data.updatedAt == request.time;
     }
 
     function isValidOffRequest(data) {
-      return data.keys().hasAll(['id', 'technicianId', 'date', 'status']) &&
-             data.keys().hasOnly(['id', 'technicianId', 'date', 'reasonCategory', 'notes', 'priority', 'createdAt', 'status']) &&
-             data.id is string && data.id.size() <= 128 &&
-             data.technicianId is string && data.technicianId.size() <= 128 &&
-             data.date is string && data.date.size() <= 20 &&
-             data.status is string && data.status.size() <= 30;
+      return data.keys().hasAll(['id', 'technicianId', 'date', 'reasonCategory', 'notes', 'priority', 'status', 'createdByUid', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'technicianId', 'technicianName', 'date', 'reasonCategory', 'notes', 'priority', 'status', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.technicianId) &&
+        (!('technicianName' in data) || (data.technicianName is string && data.technicianName.size() <= 120)) &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.reasonCategory in ['casamento', 'medico', 'aniversario', 'pessoal', 'outro'] &&
+        data.notes is list && data.notes.size() <= 20 &&
+        (data.notes.size() == 0 || (data.notes[0] is string && data.notes[0].size() <= 300)) &&
+        data.priority in ['alta', 'media', 'baixa'] &&
+        data.status in ['pendente', 'aprovado', 'atendido', 'recusado', 'reprovado', 'parcial', 'conflito'] &&
+        data.createdByUid is string && data.createdByUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt == request.time);
     }
 
-    function isValidUser(data) {
-      return data.keys().hasAll(['id', 'name', 'role']) &&
-             data.keys().hasOnly(['id', 'name', 'role', 'pin', 'isFirstLogin', 'technicianId', 'ddd']) &&
-             data.id is string && data.id.size() <= 128 &&
-             data.name is string && data.name.size() <= 100 &&
-             data.role is string && data.role.size() <= 30;
+    function isValidAtestado(data) {
+      return data.keys().hasAll(['id', 'technicianId', 'technicianName', 'ddd', 'dataAtestado', 'mesReferencia', 'diasAfastamento', 'fileName', 'fileType', 'createdByUid', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'technicianId', 'technicianName', 'ddd', 'dataAtestado', 'mesReferencia', 'diasAfastamento', 'medicoOuClinica', 'cid', 'observacoes', 'fileName', 'fileType', 'fileData', 'fileSize', 'createdByUid', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.technicianId) &&
+        data.technicianName is string && data.technicianName.size() >= 1 && data.technicianName.size() <= 120 &&
+        data.ddd is number && data.ddd >= 11 && data.ddd <= 99 &&
+        data.dataAtestado is string && data.dataAtestado.size() <= 10 &&
+        data.mesReferencia is string && data.mesReferencia.size() <= 20 &&
+        data.diasAfastamento is number && data.diasAfastamento >= 1 && data.diasAfastamento <= 365 &&
+        (!('medicoOuClinica' in data) || (data.medicoOuClinica is string && data.medicoOuClinica.size() <= 160)) &&
+        (!('cid' in data) || (data.cid is string && data.cid.size() <= 40)) &&
+        (!('observacoes' in data) || (data.observacoes is string && data.observacoes.size() <= 500)) &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.fileType is string && data.fileType.size() >= 1 && data.fileType.size() <= 100 &&
+        (!('fileData' in data) || (data.fileData is string && data.fileData.size() <= 750000)) &&
+        (!('fileSize' in data) || (data.fileSize is number && data.fileSize >= 0 && data.fileSize <= 1048576)) &&
+        data.createdByUid is string && data.createdByUid.size() <= 128 &&
+        data.createdAt is timestamp;
     }
 
+    function isValidBancoHoras(data) {
+      return data.keys().hasAll(['id', 'matricula', 'nome_colaborador', 'status', 'saldo_compensar', 'a_vencer_em_dias', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'matricula', 'nome_colaborador', 'cargo', 'status', 'descricao', 'data_realizacao', 'data_vencimento', 'saldo_compensar', 'a_vencer_em_dias', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.matricula is string && data.matricula.size() <= 60 &&
+        data.nome_colaborador is string && data.nome_colaborador.size() >= 1 && data.nome_colaborador.size() <= 140 &&
+        (!('cargo' in data) || (data.cargo is string && data.cargo.size() <= 120)) &&
+        data.status is string && data.status.size() <= 40 &&
+        (!('descricao' in data) || (data.descricao is string && data.descricao.size() <= 240)) &&
+        (!('data_realizacao' in data) || (data.data_realizacao is string && data.data_realizacao.size() <= 20)) &&
+        (!('data_vencimento' in data) || (data.data_vencimento is string && data.data_vencimento.size() <= 20)) &&
+        data.saldo_compensar is string && data.saldo_compensar.size() <= 30 &&
+        data.a_vencer_em_dias is number &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidGestorAccessConfig(data) {
+      return data.keys().hasAll(['williamEmail', 'updatedAt']) &&
+        data.keys().hasOnly(['williamEmail', 'updatedAt']) &&
+        data.williamEmail is string && data.williamEmail.size() <= 160 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidGestorProfile(data) {
+      return data.keys().hasAll(['id', 'name', 'roleLabel', 'ddd', 'shiftHours', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'roleLabel', 'ddd', 'shiftHours', 'updatedAt']) &&
+        data.id in ['gestor-rosemiro', 'gestor-william'] &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.roleLabel is string && data.roleLabel.size() <= 80 &&
+        data.ddd is number && data.ddd >= 11 && data.ddd <= 99 &&
+        data.shiftHours is string && data.shiftHours.size() <= 60 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidGestorMonthSchedule(data) {
+      return data.keys().hasAll(['id', 'gestorId', 'monthKey', 'days', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'gestorId', 'monthKey', 'shiftHours', 'days', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.gestorId in ['gestor-rosemiro', 'gestor-william'] &&
+        data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
+        (!('shiftHours' in data) || (data.shiftHours is string && data.shiftHours.size() <= 60)) &&
+        data.days is map && data.days.size() <= 35 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidSystemConfig(data) {
+      return data.keys().hasAll(['regime', 'updatedAt']) &&
+        data.keys().hasOnly(['regime', 'updatedAt']) &&
+        data.regime in ['5x2', '6x1'] &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAppDataState(data) {
+      return data.keys().hasAll(['regime', 'schedulesCompact', 'version', 'updatedAt']) &&
+        data.keys().hasOnly(['regime', 'schedulesCompact', 'technicians', 'version', 'updatedAt']) &&
+        data.regime in ['5x2', '6x1'] &&
+        data.schedulesCompact is map && data.schedulesCompact.size() <= 100 &&
+        (!('technicians' in data) || (
+          data.technicians is list &&
+          data.technicians.size() <= 100 &&
+          (data.technicians.size() == 0 || data.technicians[0] is map)
+        )) &&
+        data.version is number && data.version >= 0 &&
+        data.updatedAt == request.time;
+    }
+
+    // ---- Collection Rules ----
+    // Admins registry (read own doc only; managed via console)
+    match /admins/{uid} {
+      allow get: if isVerified() && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // Technicians roster (readable by verified users for schedule matrix/selects; writable strictly by Admin)
     match /technicians/{technicianId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(technicianId) && isValidTechnician(request.resource.data);
-      allow delete: if isSignedIn() && isValidId(technicianId);
+      allow get: if isVerified() && isValidId(technicianId);
+      allow list: if isVerified();
+      allow create: if isAdmin() && isValidId(technicianId) && isValidTechnician(incoming()) && incoming().id == technicianId;
+      allow update: if isAdmin() && isValidId(technicianId) && isValidTechnician(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'ddd', 'active', 'shiftHours', 'phone', 'notes', 'customColor', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(technicianId);
     }
 
+    // App users (PII/PIN isolated to Admin or bound owner authUid)
+    match /appUsers/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isVerified() && existing().authUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && existing().authUid == request.auth.uid);
+      allow create: if isAdmin() && isValidId(userId) && isValidAppUser(incoming()) && incoming().id == userId;
+      allow update: if isValidId(userId) && isValidAppUser(incoming()) && incoming().id == existing().id && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'role', 'pin', 'isFirstLogin', 'technicianId', 'authUid', 'ddd', 'updatedAt'])) ||
+        (isVerified() && existing().authUid == request.auth.uid &&
+          incoming().role == existing().role &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['pin', 'isFirstLogin', 'updatedAt']))
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Team monthly schedules (1 doc per month per technician; Admin/Gestor manage, verified users view)
+    match /schedules/{scheduleId} {
+      allow get: if isVerified() && isValidId(scheduleId);
+      allow list: if isVerified();
+      allow create: if isAdmin() && isValidId(scheduleId) && isValidMonthSchedule(incoming()) && incoming().id == scheduleId;
+      allow update: if isAdmin() && isValidId(scheduleId) && isValidMonthSchedule(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().technicianId == existing().technicianId &&
+        incoming().monthKey == existing().monthKey &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['regime', 'shiftHours', 'days', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(scheduleId);
+    }
+
+    // Off Requests (Owner can create pending & view own; Admin can view all & approve/reject/delete)
     match /offRequests/{requestId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(requestId) && isValidOffRequest(request.resource.data);
-      allow delete: if isSignedIn() && isValidId(requestId);
+      allow get: if isValidId(requestId) && (isAdmin() || (isVerified() && existing().createdByUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && existing().createdByUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(requestId) && isValidOffRequest(incoming()) &&
+        incoming().id == requestId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (isAdmin() || incoming().status == 'pendente');
+      allow update: if isValidId(requestId) && isValidOffRequest(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().technicianId == existing().technicianId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'priority', 'reasonCategory', 'date', 'technicianName', 'updatedAt'])) ||
+          (isVerified() && existing().createdByUid == request.auth.uid && existing().status == 'pendente' &&
+            incoming().status == 'pendente' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'priority', 'reasonCategory', 'updatedAt']))
+        );
+      allow delete: if isValidId(requestId) && (isAdmin() || (isVerified() && existing().createdByUid == request.auth.uid && existing().status == 'pendente'));
     }
 
-    match /users/{userId} {
-      allow read: if isSignedIn();
-      allow create, update: if isSignedIn() && isValidId(userId) && isValidUser(request.resource.data);
-      allow delete: if isSignedIn() && isValidId(userId);
+    // Medical certificates (strictly isolated to owner or Admin)
+    match /atestados/{atestadoId} {
+      allow get: if isValidId(atestadoId) && (isAdmin() || (isVerified() && existing().createdByUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerified() && existing().createdByUid == request.auth.uid);
+      allow create: if isVerified() && isValidId(atestadoId) && isValidAtestado(incoming()) &&
+        incoming().id == atestadoId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isAdmin() && isValidId(atestadoId) && isValidAtestado(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['diasAfastamento', 'medicoOuClinica', 'cid', 'observacoes']);
+      allow delete: if isAdmin() && isValidId(atestadoId);
+    }
+
+    // Time bank records (readable by Admin or verified team; writable strictly by Admin)
+    match /bancoHoras/{recordId} {
+      allow get: if isVerified() && isValidId(recordId);
+      allow list: if isVerified();
+      allow create: if isAdmin() && isValidId(recordId) && isValidBancoHoras(incoming()) && incoming().id == recordId;
+      allow update: if isAdmin() && isValidId(recordId) && isValidBancoHoras(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['matricula', 'nome_colaborador', 'cargo', 'status', 'descricao', 'data_realizacao', 'data_vencimento', 'saldo_compensar', 'a_vencer_em_dias', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(recordId);
+    }
+
+    // Admin-only allowlist config for William's verified Google email
+    match /gestorAccess/{configId} {
+      allow get: if isAdmin() && isValidId(configId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && configId == 'config' && isValidGestorAccessConfig(incoming());
+      allow update: if isAdmin() && configId == 'config' && isValidGestorAccessConfig(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['williamEmail', 'updatedAt']);
+      allow delete: if isAdmin() && configId == 'config';
+    }
+
+    // Private leadership profiles (STRICTLY Rosemiro & William ONLY)
+    match /gestoresProfiles/{gestorId} {
+      allow get: if isGestor() && isValidId(gestorId);
+      allow list: if isGestor();
+      allow create: if isGestor() && isValidId(gestorId) && isValidGestorProfile(incoming()) && incoming().id == gestorId;
+      allow update: if isGestor() && isValidId(gestorId) && isValidGestorProfile(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'roleLabel', 'ddd', 'shiftHours', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(gestorId);
+    }
+
+    // Private leadership schedule (STRICTLY Rosemiro & William ONLY)
+    match /gestoresSchedules/{scheduleId} {
+      allow get: if isGestor() && isValidId(scheduleId);
+      allow list: if isGestor();
+      allow create: if isGestor() && isValidId(scheduleId) && isValidGestorMonthSchedule(incoming()) && incoming().id == scheduleId;
+      allow update: if isGestor() && isValidId(scheduleId) && isValidGestorMonthSchedule(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().gestorId == existing().gestorId &&
+        incoming().monthKey == existing().monthKey &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['shiftHours', 'days', 'updatedAt']);
+      allow delete: if isGestor() && isValidId(scheduleId);
+    }
+
+    // Global schedule config (readable by verified users; writable strictly by Admin)
+    match /config/{configId} {
+      allow get: if isVerified() && isValidId(configId);
+      allow list: if false;
+      allow create: if isAdmin() && configId == 'schedule' && isValidSystemConfig(incoming());
+      allow update: if isAdmin() && configId == 'schedule' && isValidSystemConfig(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['regime', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Single-document real-time team schedule snapshot (appData/state)
+    // Never stores gestoresSchedules, atestados, or user PINs.
+    match /appData/{docId} {
+      allow get: if isVerified() && docId == 'state';
+      allow list: if false;
+      allow create: if isAdmin() && docId == 'state' && isValidAppDataState(incoming());
+      allow update: if isAdmin() && docId == 'state' && isValidAppDataState(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['regime', 'schedulesCompact', 'technicians', 'version', 'updatedAt']);
+      allow delete: if false;
     }
   }
 }

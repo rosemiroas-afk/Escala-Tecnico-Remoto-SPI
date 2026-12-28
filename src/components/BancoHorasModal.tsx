@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { X, Upload, FileSpreadsheet, Check, AlertCircle, Download, Database } from 'lucide-react';
 import { BancoHorasRecord } from '../types';
 import { parseBancoHorasCsv, parseBancoHorasFile, hmToMin, formatHM, saldoToMinutes, minutesToSaldo } from '../utils/csvBancoHorasParser';
-import { supabase } from '../supabase';
+import { replaceAllBancoHorasCloud } from '../services/firestoreService';
+import { auth } from '../firebase';
 
 interface BancoHorasModalProps {
   isOpen: boolean;
@@ -101,90 +102,45 @@ export const BancoHorasModal: React.FC<BancoHorasModalProps> = ({
         console.warn('Falha ao gravar no localStorage:', lsErr);
       }
 
-      // 3. Mapeamento estrito com os nomes reais das colunas da tabela 'banco_horas' no Supabase:
-      // Colunas no Supabase: matricula, nome, cargo, status, descricao, data_realizacao, data_vencimento, saldo_compensar, a_vencer_em_dias, updated_at
-      const dadosMapeados = cleanRecords.map(r => {
-        const descUpper = String(r.descricao || '').toUpperCase();
-        const isDeb = descUpper.includes('DEBITO') || descUpper.includes('DÉBITO') || String(r.saldo_compensar || r.saldo_a_compensar).startsWith('-');
-        const tipoFinal = isDeb ? 'DÉBITO' : 'CRÉDITO';
-        const saldoVal = r.saldo_compensar || r.saldo_a_compensar || '00:00';
+      // 3. Persistência na nuvem Firebase Firestore
+      setUploadProgress('Sincronizando com o Firebase Firestore...');
+      let firebaseSuccess = false;
+      let permissionDenied = false;
 
-        return {
-          matricula: String(r.matricula || '').trim(),
-          nome: String(r.nome_colaborador || '').trim(),
-          cargo: r.cargo ? String(r.cargo).trim() : null,
-          status: tipoFinal,
-          descricao: String(r.descricao || '').trim(),
-          data_realizacao: r.data_realizacao || null,
-          data_vencimento: r.data_vencimento || null,
-          saldo_compensar: saldoVal,
-          a_vencer_em_dias: Number(r.a_vencer_em_dias || 0),
-          updated_at: new Date().toISOString()
-        };
-      });
-
-      console.log('Enviando dados:', dadosMapeados);
-
-      // 4. Tentativa de persistência na nuvem Supabase
-      setUploadProgress('Sincronizando com o Supabase Cloud...');
-      let supabaseSuccess = false;
-      let rlsBlocked = false;
-
-      try {
-        // Testa a inserção de 1 registro antes de limpar o banco
-        const testRow = dadosMapeados.slice(0, 1);
-        const { error: testErr } = await supabase.from('banco_horas').insert(testRow);
-
-        if (testErr) {
-          console.error('Erro ao salvar no Supabase:', testErr);
-          if (testErr.code === '42501' || testErr.message?.includes('row-level security') || testErr.message?.includes('violates')) {
-            rlsBlocked = true;
+      if (auth.currentUser) {
+        try {
+          await replaceAllBancoHorasCloud(cleanRecords);
+          firebaseSuccess = true;
+        } catch (cloudErr: any) {
+          console.error('Erro ao salvar no Firebase Firestore:', cloudErr);
+          const msg = String(cloudErr?.message || '');
+          if (msg.includes('Missing or insufficient permissions') || msg.includes('PERMISSION_DENIED')) {
+            permissionDenied = true;
           }
-        } else {
-          // Inserção aceita: agora pode limpar registros antigos e inserir os lotes
-          try {
-            await supabase.from('banco_horas').delete().gte('id', 0);
-          } catch (delErr) {
-            console.warn('Aviso ao deletar linhas anteriores do Supabase:', delErr);
-          }
-
-          for (let i = 0; i < dadosMapeados.length; i += 100) {
-            const chunk = dadosMapeados.slice(i, i + 100);
-            const { error: insErr } = await supabase.from('banco_horas').insert(chunk);
-            if (insErr) {
-              console.error('Erro ao salvar chunk no Supabase:', insErr);
-              if (insErr.code === '42501') rlsBlocked = true;
-            }
-          }
-          supabaseSuccess = !rlsBlocked;
         }
-      } catch (cloudErr) {
-        console.error('Erro ao salvar no Supabase:', cloudErr);
       }
 
-      // 5. Atualiza o estado da aplicação imediatamente para garantir exibição instantânea
+      // 4. Atualiza o estado da aplicação imediatamente para garantir exibição instantânea
       onSuccess(cleanRecords);
       window.dispatchEvent(new CustomEvent('banco-horas-updated'));
 
-      // 6. Alerta visual claro e orientativo para o usuário
-      if (supabaseSuccess) {
-        alert('Dados sincronizados com sucesso no Supabase Cloud!');
-      } else if (rlsBlocked) {
+      // 5. Alerta visual claro e orientativo para o usuário
+      if (firebaseSuccess) {
+        alert('✅ Dados sincronizados com sucesso no Firebase Firestore!');
+      } else if (permissionDenied) {
         alert(
-          '✅ Dados sincronizados com sucesso no seu Painel!\n\n' +
-          '⚠️ Aviso do Supabase Cloud:\n' +
-          'A tabela "banco_horas" está com Row-Level Security (RLS) bloqueando inserções pela chave pública anônima (Erro 42501).\n\n' +
-          'Para que o Supabase aceite a gravação permanente na nuvem, rode este comando no SQL Editor do seu Supabase:\n\n' +
-          'ALTER TABLE banco_horas DISABLE ROW LEVEL SECURITY;'
+          '⚠️ Dados salvos localmente no painel.\n\n' +
+          'O Firebase negou a gravação: confirme que você está conectado com a conta Google de Administrador (Rosemiro.A.S@gmail.com).'
         );
+      } else if (!auth.currentUser) {
+        alert('⚠️ Dados salvos localmente. Conecte-se com Google (Firebase) para sincronizar na nuvem.');
       } else {
-        alert('Dados sincronizados com sucesso no Painel!');
+        alert('Dados salvos localmente no painel!');
       }
 
       onClose();
     } catch (err) {
-      console.error('Erro ao salvar no Supabase:', err);
-      // Mesmo com erro de nuvem, garante persistência local para não zerar a tela
+      console.error('Erro ao salvar Banco de Horas:', err);
       onSuccess(cleanRecords);
       window.dispatchEvent(new CustomEvent('banco-horas-updated'));
       alert('Dados salvos no painel local!');
@@ -241,7 +197,7 @@ export const BancoHorasModal: React.FC<BancoHorasModalProps> = ({
             <div>
               <h3 className="font-black text-lg">Importar Banco de Horas (CSV)</h3>
               <p className={`text-xs ${darkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                Upload do arquivo exportado com substituição automática no Supabase
+                Upload do arquivo exportado com substituição automática no Firebase
               </p>
             </div>
           </div>
@@ -412,7 +368,7 @@ export const BancoHorasModal: React.FC<BancoHorasModalProps> = ({
               className="px-5 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-extrabold rounded-xl text-xs flex items-center gap-2 shadow-md disabled:opacity-50 transition-all cursor-pointer"
             >
               <Check className="w-4 h-4" />
-              <span>{isUploading ? 'Gravando no Supabase...' : 'Confirmar e Substituir no Supabase'}</span>
+              <span>{isUploading ? 'Gravando no Firebase...' : 'Confirmar e Substituir no Firebase'}</span>
             </button>
           </div>
         </div>

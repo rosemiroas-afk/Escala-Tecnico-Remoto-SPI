@@ -6,7 +6,8 @@ import { generateIndividualWhatsAppMessage } from '../utils/exportUtils';
 import { DDD_INFO } from '../data/defaultTechnicians';
 import { AtestadoViewerModal } from './AtestadoViewerModal';
 import { normalizeBancoHorasRecord, formatHM, hmToMin, isCollaboratorNameMatch } from '../utils/csvBancoHorasParser';
-import { supabase } from '../supabase';
+import { fetchBancoHorasCloud } from '../services/firestoreService';
+import { auth } from '../firebase';
 import {
   User,
   Calendar,
@@ -29,7 +30,8 @@ import {
   TrendingUp,
   TrendingDown,
   Search,
-  AlertTriangle
+  AlertTriangle,
+  RefreshCw
 } from 'lucide-react';
 
 // DIRETRIZ 5: DEFINIÇÃO DE SUPORTE GLOBAL
@@ -62,6 +64,8 @@ interface TechnicianViewProps {
   onOpenAtestadoModal?: (tech: Technician) => void;
   onDeleteAtestado?: (id: string) => void;
   onSave?: () => void;
+  onRefreshSchedule?: () => Promise<void> | void;
+  isRefreshingSchedule?: boolean;
   darkMode?: boolean;
   activeTab?: 'escala' | 'banco_horas';
 }
@@ -86,6 +90,8 @@ export const TechnicianView: React.FC<TechnicianViewProps> = ({
   onOpenAtestadoModal,
   onDeleteAtestado,
   onSave,
+  onRefreshSchedule,
+  isRefreshingSchedule = false,
   darkMode = false,
   activeTab: propActiveTab = 'escala'
 }) => {
@@ -149,103 +155,25 @@ export const TechnicianView: React.FC<TechnicianViewProps> = ({
   const currentTech = loggedTech || technicians.find(t => t.id === activeTechId) || activeTechs[0];
   const currentSched = currentTech ? schedules[currentTech.id] : null;
 
-  // Estado local para turnos atualizados em tempo real via Supabase
-  const [userCloudShifts, setUserCloudShifts] = useState<Record<string, ShiftType>>({});
-  // Estado local para banco de horas atualizado em tempo real via Supabase
+  // Banco de horas sincronizado via props do App.tsx (economia de leituras no Firestore)
   const [userBancoHoras, setUserBancoHoras] = useState<BancoHorasRecord[]>(bancoHorasRecords || []);
 
   useEffect(() => {
-    if (bancoHorasRecords && bancoHorasRecords.length > 0) {
-      setUserBancoHoras(bancoHorasRecords);
-    }
+    setUserBancoHoras(bancoHorasRecords || []);
   }, [bancoHorasRecords]);
 
-  // Função para buscar dados da escala atualizados diretamente na tabela 'escalas'
-  const buscarDadosDaEscala = useCallback(async () => {
-    const targetUserId = currentTech?.id || currentUser?.technicianId || currentUser?.id;
-    if (!targetUserId) return;
-
-    try {
-      const { data, error } = await supabase
-        .from('escalas')
-        .select('*')
-        .eq('id_usuario', targetUserId)
-        .order('updated_at', { ascending: false });
-
-      if (data && Array.isArray(data) && !error) {
-        const shiftMap: Record<string, ShiftType> = {};
-        const seenDates = new Set<string>();
-
-        data.forEach((row: any) => {
-          if (row.data && !seenDates.has(row.data)) {
-            seenDates.add(row.data);
-            const rawShift = row.legenda_dia;
-            shiftMap[row.data] = (rawShift === 'T' ? 'TB' : rawShift === 'F' ? 'FG' : rawShift || 'TB') as ShiftType;
-          }
-        });
-
-        setUserCloudShifts(shiftMap);
-      }
-    } catch (err) {
-      console.error('Erro ao consultar escala no Supabase para o usuário logado:', err);
-    }
-  }, [currentTech?.id, currentUser?.id, currentUser?.technicianId]);
-
-  // Função para buscar lançamentos atualizados do Banco de Horas
+  // Atualização sob demanda quando uma nova planilha de Banco de Horas é enviada
   const buscarBancoHoras = useCallback(async () => {
+    if (!auth.currentUser) return;
     try {
-      const { data, error } = await supabase
-        .from('banco_horas')
-        .select('*');
-
-      if (data && Array.isArray(data) && !error) {
+      const data = await fetchBancoHorasCloud();
+      if (data && data.length > 0) {
         setUserBancoHoras(data.map(normalizeBancoHorasRecord));
       }
     } catch (err) {
-      console.error('Erro ao consultar banco_horas no Supabase:', err);
+      console.warn('Erro ao consultar bancoHoras no Firebase:', err);
     }
   }, []);
-
-  // ATIVAÇÃO DO REALTIME CHANNEL DO SUPABASE:
-  useEffect(() => {
-    const targetUserId = currentTech?.id || currentUser?.technicianId || currentUser?.id;
-    if (!targetUserId) return;
-
-    buscarDadosDaEscala();
-    buscarBancoHoras();
-
-    const channelName = `mudancas-escala-${targetUserId}-${Math.random().toString(36).substring(2, 7)}`;
-    const channel = supabase
-      .channel(channelName)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'escalas',
-          filter: `id_usuario=eq.${targetUserId}`
-        },
-        () => {
-          buscarDadosDaEscala();
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'banco_horas'
-        },
-        () => {
-          buscarBancoHoras();
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [currentTech?.id, currentUser?.id, currentUser?.technicianId, buscarDadosDaEscala, buscarBancoHoras]);
 
   useEffect(() => {
     const handleBancoHorasUpdated = () => {
@@ -411,23 +339,8 @@ export const TechnicianView: React.FC<TechnicianViewProps> = ({
 
   const effectiveSched = useMemo((): TechnicianSchedule | null => {
     if (!currentTech) return null;
-    const baseSched = currentSched || { technicianId: currentTech.id, days: {} };
-    const mergedDays = { ...(baseSched.days || {}) };
-
-    for (const [d, shift] of Object.entries(userCloudShifts)) {
-      mergedDays[d] = {
-        date: d,
-        shift: shift,
-        manualOverride: true,
-        notes: mergedDays[d]?.notes || currentTech.shiftHours
-      };
-    }
-
-    return {
-      technicianId: currentTech.id,
-      days: mergedDays
-    };
-  }, [currentTech, currentSched, userCloudShifts]);
+    return currentSched || { technicianId: currentTech.id, days: {} };
+  }, [currentTech, currentSched]);
 
   if (!currentTech || (!currentSched && !effectiveSched)) {
     return <div className="p-8 text-center text-slate-500">Nenhum técnico disponível.</div>;
@@ -619,6 +532,19 @@ export const TechnicianView: React.FC<TechnicianViewProps> = ({
             >
               <Check className="w-4 h-4" />
               <span>Salvar</span>
+            </button>
+          )}
+
+          {onRefreshSchedule && (
+            <button
+              type="button"
+              onClick={() => onRefreshSchedule()}
+              disabled={isRefreshingSchedule}
+              className="px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-semibold rounded-xl text-xs flex items-center justify-center gap-1.5 border border-slate-200/80 dark:border-slate-700 transition-colors cursor-pointer disabled:opacity-60"
+              title="Buscar versão mais recente da escala no Firebase"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingSchedule ? 'animate-spin text-indigo-500' : 'text-slate-500'}`} />
+              <span>{isRefreshingSchedule ? 'Atualizando...' : 'Atualizar Escala'}</span>
             </button>
           )}
 
@@ -979,7 +905,7 @@ export const TechnicianView: React.FC<TechnicianViewProps> = ({
               </div>
 
               <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                Calculado em minutos inteiros via Supabase Cloud
+                Calculado em minutos inteiros via Firebase Cloud
               </div>
             </div>
 
@@ -1070,7 +996,7 @@ export const TechnicianView: React.FC<TechnicianViewProps> = ({
                   <span>Extrato Detalhado de Lançamentos</span>
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Lançamentos registrados no Supabase com coloração baseada na coluna 'descricao'
+                  Lançamentos registrados no Firebase com coloração baseada na coluna 'descricao'
                 </p>
               </div>
 

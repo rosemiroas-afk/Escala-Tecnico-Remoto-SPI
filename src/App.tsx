@@ -37,7 +37,43 @@ import { BancoHorasView } from './components/BancoHorasView';
 import { GestoresScheduleView, DEFAULT_GESTORES, GestorProfile } from './components/GestoresScheduleView';
 import { normalizeBancoHorasRecord } from './utils/csvBancoHorasParser';
 import { Check, X } from 'lucide-react';
-import { supabase } from './supabase';
+import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
+import {
+  auth,
+  isFirebaseAdminEmail,
+  signInWithGoogle,
+  signOutFirebase
+} from './firebase';
+import {
+  fetchAllSchedulesCloud,
+  fetchAppDataStateCloud,
+  fetchAppUsersCloud,
+  fetchAtestadosCloud,
+  fetchBancoHorasCloud,
+  fetchGestoresProfilesCloud,
+  fetchGestoresSchedulesCloud,
+  fetchOffRequestsCloud,
+  fetchTechniciansCloud,
+  fetchWilliamEmailConfig,
+  saveAllGestoresSchedulesCloud,
+  saveAllSchedulesBatchCloud,
+  saveAppDataStateCloud,
+  saveAppUsersBatch,
+  saveGestorMonthScheduleCloud,
+  saveTechniciansBatch,
+  saveTechMonthScheduleCloud,
+  saveWilliamEmailConfig,
+  subscribeAppDataStateCloud,
+  AppDataStateSnapshot,
+  createAtestadoCloud,
+  createOffRequestCloud,
+  deleteAllTeamSchedulesCloud,
+  deleteAtestadoCloud,
+  deleteOffRequestCloud,
+  groupDaysByMonth,
+  updateAppUserPinCloud,
+  updateOffRequestStatusCloud
+} from './services/firestoreService';
 
 const STORAGE_KEY_TECHS = 'escalamaster_techs_v4';
 const STORAGE_KEY_PERIOD = 'escalamaster_period_v2';
@@ -54,6 +90,15 @@ const GESTOR_IDS = new Set(['gestor-rosemiro', 'gestor-william']);
 
 export default function App() {
   const isSavingCloudRef = useRef(false);
+  const schedulesRef = useRef<Record<string, TechnicianSchedule>>({});
+  const techniciansRef = useRef<Technician[]>([]);
+  const lastAppDataVersionRef = useRef<number>(0);
+  const [isRefreshingSchedule, setIsRefreshingSchedule] = useState<boolean>(false);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState<boolean>(false);
+  const [firebaseAuthLoading, setFirebaseAuthLoading] = useState<boolean>(false);
+  const [firebaseAuthError, setFirebaseAuthError] = useState<string | null>(null);
+  const [williamEmail, setWilliamEmail] = useState<string>('');
 
   // Dark Mode State (persisted to localStorage)
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -555,17 +600,48 @@ export default function App() {
       : 'pendente'
   }), []);
 
-  // Busca e sincronização imediata do Banco de Horas do Supabase
+  // Keep schedulesRef always synced with latest schedules for targeted month writes
+  useEffect(() => {
+    schedulesRef.current = schedules;
+  }, [schedules]);
+
+  // Firebase Auth state listener
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      setFirebaseUser(fbUser);
+      setFirebaseAuthReady(true);
+      if (fbUser?.emailVerified && isFirebaseAdminEmail(fbUser.email)) {
+        setCurrentUser((curr) => {
+          if (curr) return curr;
+          const adminProfile: AppUser = {
+            id: 'admin',
+            name: 'Administrador / Gestor Geral',
+            role: 'admin',
+            pin: '1638361983',
+            primeiro_acesso: false,
+            isFirstLogin: false,
+          };
+          return adminProfile;
+        });
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Busca e sincronização do Banco de Horas do Firebase Firestore
   const fetchBancoHoras = useCallback(async () => {
+    if (!auth.currentUser) return;
     try {
-      const { data: bhData, error: bhError } = await supabase.from('banco_horas').select('*');
-      if (bhData && Array.isArray(bhData) && !bhError) {
-        setBancoHorasRecords(bhData.map(normalizeBancoHorasRecord));
+      const bhData = await fetchBancoHorasCloud();
+      if (bhData && bhData.length > 0) {
+        const normalized = bhData.map(normalizeBancoHorasRecord);
+        setBancoHorasRecords(normalized);
+        safeSetStorageItem(STORAGE_KEY_BANCO_HORAS, JSON.stringify(normalized));
       }
     } catch (err) {
-      console.error('Erro ao buscar banco_horas no Supabase:', err);
+      console.warn('Erro ao buscar bancoHoras no Firebase:', err);
     }
-  }, []);
+  }, [safeSetStorageItem]);
 
   // Ouvinte global para atualização instantânea sem F5
   useEffect(() => {
@@ -578,393 +654,207 @@ export default function App() {
     };
   }, [fetchBancoHoras]);
 
-  // Real-time synchronization using Supabase for 100% cloud sync across devices
+  // Keep techniciansRef synced for fresh appData/state writes
   useEffect(() => {
-    // 1. Fetch initial state
-    const fetchData = async () => {
-      try {
-        fetchBancoHoras();
-        // A. Fetch Off Requests & Atestados from solicitacoes_folga
-        const { data: folgas, error: folgasError } = await supabase.from('solicitacoes_folga').select('*');
-        if (folgas && Array.isArray(folgas) && !folgasError) {
-          const normalRequests: OffRequest[] = [];
-          const cloudAtestados: Atestado[] = [];
+    techniciansRef.current = technicians;
+  }, [technicians]);
 
-          folgas.forEach((row: any) => {
-            const isAtestado = row.status === 'atestado' ||
-              (typeof row.motivo === 'string' && row.motivo.includes('atestado_medico'));
+  // Apply a cloud appData/state snapshot to React state + localStorage (cloud always wins over stale cache)
+  const applyAppDataSnapshot = useCallback((snapshot: AppDataStateSnapshot) => {
+    if (snapshot.version && snapshot.version === lastAppDataVersionRef.current) {
+      return;
+    }
+    if (snapshot.version) {
+      lastAppDataVersionRef.current = snapshot.version;
+    }
 
-            if (isAtestado) {
-              try {
-                const parsed = JSON.parse(row.motivo);
-                if (parsed) {
-                  cloudAtestados.push({
-                    id: String(row.id),
-                    technicianId: String(parsed.technicianId || row.id_usuario),
-                    technicianName: String(parsed.technicianName || row.nome_colaborador || ''),
-                    ddd: (Number(parsed.ddd) || 13) as (13 | 14 | 15 | 19),
-                    dataAtestado: String(parsed.dataAtestado || row.data_desejada),
-                    mesReferencia: String(parsed.mesReferencia || (row.data_desejada ? row.data_desejada.substring(0, 7) : '')),
-                    diasAfastamento: Number(parsed.diasAfastamento || 1),
-                    medicoOuClinica: parsed.medicoOuClinica,
-                    cid: parsed.cid,
-                    observacoes: parsed.observacoes,
-                    fileName: parsed.fileName || 'atestado.pdf',
-                    fileType: parsed.fileType || 'application/pdf',
-                    fileData: parsed.fileData || '',
-                    fileSize: parsed.fileSize,
-                    createdAt: parsed.createdAt || row.created_at || new Date().toISOString()
-                  });
-                  return;
-                }
-              } catch (e) {
-                console.warn('Error parsing atestado from solicitacoes_folga:', e);
-              }
-            }
-            normalRequests.push(normalizeFolga(row));
-          });
+    if (snapshot.technicians && snapshot.technicians.length > 0) {
+      const sortedCloudTechs = [...snapshot.technicians].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+      setTechnicians(prev => {
+        const prevMap = new Map(prev.map(t => [t.id, t]));
+        const merged = sortedCloudTechs.map(ct => ({
+          ...(prevMap.get(ct.id) || {}),
+          ...ct,
+        }));
+        safeSetStorageItem(STORAGE_KEY_TECHS, JSON.stringify(merged));
+        return merged;
+      });
+    }
 
-          setOffRequests(normalRequests);
+    const cloudScheds = snapshot.schedules || {};
+    const filteredCloud: Record<string, TechnicianSchedule> = {};
+    for (const [techId, sched] of Object.entries(cloudScheds)) {
+      if (GESTOR_IDS.has(techId)) continue;
+      filteredCloud[techId] = {
+        technicianId: techId,
+        days: { ...(sched?.days || {}) },
+      };
+    }
 
-          // Update atestados state cleanly with cloud records from Supabase (deduplicating if needed)
-          setAtestados(() => {
-            const uniqueMap = new Map<string, Atestado>();
-            cloudAtestados.forEach(att => {
-              const uniqueKey = `${att.technicianId}__${att.dataAtestado}__${att.fileName}`;
-              if (!uniqueMap.has(att.id) && !uniqueMap.has(uniqueKey)) {
-                uniqueMap.set(att.id, att);
-                uniqueMap.set(uniqueKey, att);
-              }
-            });
-            const deduplicated = Array.from(new Set(uniqueMap.values()));
-            return deduplicated.sort((a, b) =>
-              (b.createdAt || b.dataAtestado).localeCompare(a.createdAt || a.dataAtestado)
-            );
-          });
-        }
+    setSchedules(filteredCloud);
+    safeSetStorageItem(STORAGE_KEY_SCHEDULE, JSON.stringify(filteredCloud));
 
-        // A2. Fetch Banco de Horas records
-        const { data: bhData, error: bhError } = await supabase.from('banco_horas').select('*');
-        if (bhData && Array.isArray(bhData) && !bhError) {
-          setBancoHorasRecords(bhData.map(normalizeBancoHorasRecord));
-        }
+    if (snapshot.regime === '5x2' || snapshot.regime === '6x1') {
+      setPeriod(p => {
+        const updated = { ...p, regime: snapshot.regime };
+        safeSetStorageItem(STORAGE_KEY_PERIOD, JSON.stringify(updated));
+        return updated;
+      });
+    }
+  }, [safeSetStorageItem]);
 
-        // B. Fetch Users from usuarios & seed missing technicians and admin
-        const { data: usersData, error: usersError } = await supabase.from('usuarios').select('*');
-        if (usersData && Array.isArray(usersData) && !usersError) {
-          const userMap = new Map<string, any>(usersData.map((u: any) => [u.id, u]));
-
-          // Check if admin, William (viewer), and default technicians exist in Supabase usuarios
-          const missingToSeed: any[] = [];
-          
-          // Always ensure admin in Supabase has the fixed PIN 1638361983
-          supabase.from('usuarios').upsert({
-            id: 'admin',
-            nome: 'Administrador / Gestor Geral',
-            role: 'admin',
-            pin: '1638361983',
-            primeiro_acesso: false
-          }).then();
-
-          if (!userMap.has('william-laiate')) {
-            missingToSeed.push({
-              id: 'william-laiate',
-              nome: 'William Rosalini Laiate',
-              role: 'viewer',
-              pin: '1234',
-              primeiro_acesso: true
-            });
-          }
-          for (const tech of technicians) {
-            if (!userMap.has(tech.id)) {
-              missingToSeed.push({
-                id: tech.id,
-                nome: tech.name,
-                role: 'tecnico',
-                pin: '1234',
-                primeiro_acesso: true
-              });
-            }
-          }
-
-          if (missingToSeed.length > 0) {
-            supabase.from('usuarios').upsert(missingToSeed).then();
-          }
-
-          setUsers(prev => {
-            const combinedMap = new Map<string, AppUser>(prev.map(u => [u.id, u]));
-            usersData.forEach((row: any) => {
-              const existing = combinedMap.get(row.id);
-              let pinVal = String(row.pin || '1234');
-              let isDefaultPin = pinVal === '1234';
-              let primeiroAcesso = row.primeiro_acesso !== undefined ? row.primeiro_acesso : isDefaultPin;
-
-              if (row.id === 'admin') {
-                pinVal = '1638361983';
-                primeiroAcesso = false;
-                isDefaultPin = false;
-              }
-
-              combinedMap.set(row.id, {
-                id: row.id,
-                name: row.nome || row.name || existing?.name || (row.id === 'william-laiate' ? 'William Rosalini Laiate' : 'Colaborador'),
-                role: row.id === 'admin' ? 'admin' : (row.role === 'tecnico' ? 'technician' : row.role === 'viewer' ? 'viewer' : (row.role || 'technician')),
-                pin: pinVal,
-                primeiro_acesso: primeiroAcesso,
-                isFirstLogin: primeiroAcesso,
-                technicianId: (row.id !== 'admin' && row.id !== 'william-laiate') ? row.id : undefined,
-                ddd: existing?.ddd
-              });
-            });
-            combinedMap.set('admin', {
-              id: 'admin',
-              name: 'Administrador / Gestor Geral',
-              role: 'admin',
-              pin: '1638361983',
-              primeiro_acesso: false,
-              isFirstLogin: false
-            });
-            if (!combinedMap.has('william-laiate')) {
-              combinedMap.set('william-laiate', {
-                id: 'william-laiate',
-                name: 'William Rosalini Laiate',
-                role: 'viewer',
-                pin: '1234',
-                primeiro_acesso: true,
-                isFirstLogin: true
-              });
-            }
-            return Array.from(combinedMap.values());
-          });
-        }
-
-        // C. Fetch Schedule Shifts from escalas
-        // Limpa permanentemente registros anteriores a 2026-11 na nuvem Supabase
-        supabase.from('escalas').delete().lt('data', '2026-11-01').then();
-
-        const { data: escalasData, error: escalasError } = await supabase
-          .from('escalas')
-          .select('*')
-          .order('updated_at', { ascending: false });
-
-        setSchedules(prev => {
-          const next: Record<string, TechnicianSchedule> = { ...prev };
-          const officialMap = getOfficialScheduleMap();
-
-          // Initialize with officialMap on cold start if state is empty
-          for (const [techId, officialSched] of Object.entries(officialMap)) {
-            if (!next[techId]) {
-              next[techId] = { technicianId: techId, days: { ...officialSched.days } };
-            } else if (!next[techId].days || Object.keys(next[techId].days).length === 0) {
-              next[techId].days = { ...officialSched.days };
-            }
-          }
-
-          let detectedRegime: '6x1' | '5x2' | undefined;
-          const seenTechDates = new Set<string>();
-
-          if (escalasData && Array.isArray(escalasData) && escalasData.length > 0 && !escalasError) {
-            escalasData.forEach((row: any) => {
-              const techId = row.id_usuario;
-              const date = row.data;
-              // Nunca mistura a escala privada dos gestores (Rosemiro & William) na escala dos técnicos
-              if (!date || date.slice(0, 7) < '2026-11' || !techId || GESTOR_IDS.has(techId) || row.tipo_escala === 'gestores') return;
-
-              const key = `${techId}__${date}`;
-              // Como a consulta está ordenada por updated_at DESC, a primeira ocorrência é a mais recente
-              if (seenTechDates.has(key)) return;
-              seenTechDates.add(key);
-
-              const rawShift = row.legenda_dia || 'TB';
-              const shift: ShiftType = rawShift === 'T' ? 'TB' : rawShift === 'F' ? 'FG' : rawShift;
-
-              if (row.tipo_escala === '6x1' || row.tipo_escala === '5x2') {
-                detectedRegime = row.tipo_escala;
-              }
-
-              if (!next[techId]) {
-                next[techId] = { technicianId: techId, days: {} };
-              }
-              next[techId].days[date] = {
-                date,
-                shift,
-                manualOverride: true,
-                notes: row.horario || undefined
-              };
-            });
-          }
-
-          // Expulsa qualquer data passada (< 2026-11) que estivesse no estado
-          for (const techId of Object.keys(next)) {
-            if (next[techId]?.days) {
-              for (const d of Object.keys(next[techId].days)) {
-                if (d.slice(0, 7) < '2026-11') {
-                  delete next[techId].days[d];
-                }
-              }
-            }
-          }
-
+  // Force refresh schedule directly from Firebase Firestore (appData/state with fallback to schedules collection)
+  const handleRefreshScheduleFromCloud = useCallback(async () => {
+    if (!auth.currentUser) {
+      showToast('⚠️ Conecte-se com Google (Firebase) para atualizar a escala da nuvem.');
+      return;
+    }
+    setIsRefreshingSchedule(true);
+    try {
+      const snapshot = await fetchAppDataStateCloud();
+      if (snapshot && Object.keys(snapshot.schedules || {}).length > 0) {
+        // Force apply even if version matches when user explicitly presses refresh
+        lastAppDataVersionRef.current = 0;
+        applyAppDataSnapshot(snapshot);
+      } else {
+        const { schedules: cloudSchedules, detectedRegime } = await fetchAllSchedulesCloud();
+        if (Object.keys(cloudSchedules).length > 0) {
+          setSchedules(cloudSchedules);
+          safeSetStorageItem(STORAGE_KEY_SCHEDULE, JSON.stringify(cloudSchedules));
           if (detectedRegime) {
             setPeriod(p => ({ ...p, regime: detectedRegime }));
           }
+        }
+      }
+      await fetchBancoHoras();
+      showToast('✅ Escala atualizada com os dados mais recentes do Firebase!');
+    } catch (err) {
+      console.warn('Erro ao atualizar escala do Firebase:', err);
+      showToast('⚠️ Não foi possível atualizar do Firebase agora. Tente novamente.');
+    } finally {
+      setIsRefreshingSchedule(false);
+    }
+  }, [applyAppDataSnapshot, fetchBancoHoras, safeSetStorageItem, showToast]);
 
-          safeSetStorageItem(STORAGE_KEY_SCHEDULE, JSON.stringify(next));
+  // Initial Firebase Firestore data load + real-time single-document onSnapshot listener on appData/state
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUser) return;
 
-          return next;
-        });
+    const fbIsAdmin = Boolean(firebaseUser.emailVerified && isFirebaseAdminEmail(firebaseUser.email));
+    let cancelled = false;
+
+    const fetchData = async () => {
+      try {
+        // 1. Always fetch appData/state first so cloud state overwrites stale local cache
+        const cloudState = await fetchAppDataStateCloud();
+        if (!cancelled && cloudState && Object.keys(cloudState.schedules || {}).length > 0) {
+          applyAppDataSnapshot(cloudState);
+        }
+
+        // 2. Technicians roster (keeps private phone/notes for Admin if stored separately)
+        const cloudTechs = await fetchTechniciansCloud();
+        if (!cancelled && cloudTechs && cloudTechs.length > 0) {
+          const sortedTechs = [...cloudTechs].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+          setTechnicians(sortedTechs);
+          safeSetStorageItem(STORAGE_KEY_TECHS, JSON.stringify(sortedTechs));
+        } else if (!cancelled && fbIsAdmin) {
+          await saveTechniciansBatch(techniciansRef.current);
+        }
+
+        // 3. App Users (PIN metadata, scoped strictly by owner or Admin)
+        try {
+          const cloudUsers = await fetchAppUsersCloud(fbIsAdmin, firebaseUser.uid);
+          if (!cancelled && cloudUsers.length > 0) {
+            setUsers((prev) => {
+              const map = new Map<string, AppUser>(prev.map((u) => [u.id, u]));
+              cloudUsers.forEach((u) => map.set(u.id, u));
+              map.set('admin', {
+                id: 'admin',
+                name: 'Administrador / Gestor Geral',
+                role: 'admin',
+                pin: '1638361983',
+                primeiro_acesso: false,
+                isFirstLogin: false,
+              });
+              return Array.from(map.values());
+            });
+          } else if (!cancelled && fbIsAdmin) {
+            await saveAppUsersBatch(users);
+          }
+        } catch (uErr) {
+          console.warn('Aviso ao carregar appUsers do Firebase:', uErr);
+        }
+
+        // 4. Off Requests & Atestados (strictly isolated to owner or Admin)
+        try {
+          const cloudRequests = await fetchOffRequestsCloud(fbIsAdmin, firebaseUser.uid);
+          if (!cancelled) setOffRequests(cloudRequests);
+        } catch (rErr) {
+          console.warn('Aviso ao carregar offRequests do Firebase:', rErr);
+        }
+
+        try {
+          const cloudAtestados = await fetchAtestadosCloud(fbIsAdmin, firebaseUser.uid);
+          if (!cancelled) setAtestados(cloudAtestados);
+        } catch (aErr) {
+          console.warn('Aviso ao carregar atestados do Firebase:', aErr);
+        }
+
+        // 5. Banco de Horas
+        await fetchBancoHoras();
+
+        // 6. Fallback when appData/state does not exist yet: load from schedules collection and seed appData/state if Admin
+        if (!cancelled && (!cloudState || Object.keys(cloudState.schedules || {}).length === 0)) {
+          const { schedules: cloudSchedules, detectedRegime } = await fetchAllSchedulesCloud();
+          const finalRegime: '5x2' | '6x1' = detectedRegime || (period.regime === '6x1' ? '6x1' : '5x2');
+          if (Object.keys(cloudSchedules).length > 0) {
+            const cleanCloud: Record<string, TechnicianSchedule> = {};
+            for (const [techId, sched] of Object.entries(cloudSchedules)) {
+              if (GESTOR_IDS.has(techId)) continue;
+              cleanCloud[techId] = sched;
+            }
+            setSchedules(cleanCloud);
+            safeSetStorageItem(STORAGE_KEY_SCHEDULE, JSON.stringify(cleanCloud));
+            if (detectedRegime) {
+              setPeriod((p) => ({ ...p, regime: detectedRegime }));
+            }
+            if (fbIsAdmin) {
+              await saveAppDataStateCloud(cleanCloud, cloudTechs || techniciansRef.current, finalRegime);
+            }
+          } else if (fbIsAdmin) {
+            await saveAppDataStateCloud(schedulesRef.current, techniciansRef.current, finalRegime);
+          }
+        }
+
+        // 7. Admin-only William email allowlist config
+        if (!cancelled && fbIsAdmin) {
+          const savedEmail = await fetchWilliamEmailConfig();
+          if (savedEmail) setWilliamEmail(savedEmail);
+        }
       } catch (err) {
-        console.error('Error fetching initial data from Supabase:', err);
+        console.warn('Erro ao carregar dados iniciais do Firebase Firestore:', err);
       }
     };
+
     fetchData();
 
-    // 2. Real-time subscriptions
-    const channel = supabase.channel('realtime_sync')
-      // Listener 1: solicitacoes_folga (INSERT, UPDATE, DELETE) -> reflects immediately on Admin & Tech
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'solicitacoes_folga' }, payload => {
-        const row: any = payload.new;
-        const oldRow: any = payload.old;
-
-        if (payload.eventType === 'INSERT' && row) {
-          if (row.status === 'atestado' || (typeof row.motivo === 'string' && row.motivo.includes('atestado_medico'))) {
-            try {
-              const parsed = JSON.parse(row.motivo);
-              const newAtt: Atestado = {
-                id: String(row.id),
-                technicianId: String(parsed.technicianId || row.id_usuario),
-                technicianName: String(parsed.technicianName || row.nome_colaborador || ''),
-                ddd: (Number(parsed.ddd) || 13) as (13 | 14 | 15 | 19),
-                dataAtestado: String(parsed.dataAtestado || row.data_desejada),
-                mesReferencia: String(parsed.mesReferencia || (row.data_desejada ? row.data_desejada.substring(0, 7) : '')),
-                diasAfastamento: Number(parsed.diasAfastamento || 1),
-                medicoOuClinica: parsed.medicoOuClinica,
-                cid: parsed.cid,
-                observacoes: parsed.observacoes,
-                fileName: parsed.fileName || 'atestado.pdf',
-                fileType: parsed.fileType || 'application/pdf',
-                fileData: parsed.fileData || '',
-                fileSize: parsed.fileSize,
-                createdAt: parsed.createdAt || row.created_at || new Date().toISOString()
-              };
-              setAtestados(prev => [newAtt, ...prev.filter(a => a.id !== newAtt.id)]);
-              return;
-            } catch (e) {
-              console.warn('Realtime parse atestado error:', e);
-            }
-          }
-          const newReq = normalizeFolga(row);
-          setOffRequests(prev => [...prev.filter(r => r.id !== newReq.id), newReq]);
-        } else if (payload.eventType === 'UPDATE' && row) {
-          if (row.status === 'atestado' || (typeof row.motivo === 'string' && row.motivo.includes('atestado_medico'))) {
-            try {
-              const parsed = JSON.parse(row.motivo);
-              const updatedAtt: Atestado = {
-                id: String(row.id),
-                technicianId: String(parsed.technicianId || row.id_usuario),
-                technicianName: String(parsed.technicianName || row.nome_colaborador || ''),
-                ddd: (Number(parsed.ddd) || 13) as (13 | 14 | 15 | 19),
-                dataAtestado: String(parsed.dataAtestado || row.data_desejada),
-                mesReferencia: String(parsed.mesReferencia || (row.data_desejada ? row.data_desejada.substring(0, 7) : '')),
-                diasAfastamento: Number(parsed.diasAfastamento || 1),
-                medicoOuClinica: parsed.medicoOuClinica,
-                cid: parsed.cid,
-                observacoes: parsed.observacoes,
-                fileName: parsed.fileName || 'atestado.pdf',
-                fileType: parsed.fileType || 'application/pdf',
-                fileData: parsed.fileData || '',
-                fileSize: parsed.fileSize,
-                createdAt: parsed.createdAt || row.created_at || new Date().toISOString()
-              };
-              setAtestados(prev => prev.map(a => a.id === updatedAtt.id ? updatedAtt : a));
-              return;
-            } catch (e) {
-              console.warn('Realtime update atestado error:', e);
-            }
-          }
-          const updatedReq = normalizeFolga(row);
-          setOffRequests(prev => prev.map(r => r.id === updatedReq.id ? updatedReq : r));
-        } else if (payload.eventType === 'DELETE' && oldRow) {
-          const deletedId = String(oldRow.id);
-          if (deletedId) {
-            setOffRequests(prev => prev.filter(r => r.id !== deletedId));
-            setAtestados(prev => prev.filter(a => a.id !== deletedId));
-          }
-        } else {
-          fetchData();
-        }
-      })
-      // Listener 2: escalas (Shift updates from Admin -> updates Tech calendar immediately)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'escalas' }, payload => {
-        if (isSavingCloudRef.current) return;
-        const newRecord: any = payload.new;
-        if (newRecord) {
-          const techId = newRecord.id_usuario;
-          const date = newRecord.data;
-          if (GESTOR_IDS.has(techId) || newRecord.tipo_escala === 'gestores') return;
-          const rawShift = newRecord.legenda_dia;
-          const shift = (rawShift === 'T' ? 'TB' : rawShift === 'F' ? 'FG' : rawShift || 'TB') as ShiftType;
-          const notes = newRecord.horario;
-
-          if (techId && date) {
-            setSchedules(prev => {
-              const currentTech = prev[techId] || { technicianId: techId, days: {} };
-              return {
-                ...prev,
-                [techId]: {
-                  ...currentTech,
-                  days: {
-                    ...currentTech.days,
-                    [date]: {
-                      date,
-                      shift,
-                      manualOverride: true,
-                      notes: notes || currentTech.days[date]?.notes
-                    }
-                  }
-                }
-              };
-            });
-          }
-        }
-      })
-      // Listener 3: usuarios (PIN changes, first access flags)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'usuarios' }, payload => {
-        if (payload.new) {
-          const row: any = payload.new;
-          setUsers(prev => prev.map(u => u.id === row.id ? {
-            ...u,
-            name: row.nome || row.name || u.name,
-            role: row.role === 'tecnico' ? 'technician' : row.role === 'viewer' ? 'viewer' : (row.role || u.role),
-            pin: String(row.pin || u.pin),
-            primeiro_acesso: row.primeiro_acesso ?? false,
-            isFirstLogin: row.primeiro_acesso ?? false
-          } : u));
-        }
-      })
-      // Listener 4: banco_horas (real-time updates when CSV is uploaded)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'banco_horas' }, payload => {
-        if (payload.eventType === 'INSERT' && payload.new) {
-          const newRec = normalizeBancoHorasRecord(payload.new);
-          setBancoHorasRecords(prev => [newRec, ...prev.filter(r => r.id !== newRec.id)]);
-        } else if (payload.eventType === 'UPDATE' && payload.new) {
-          const updatedRec = normalizeBancoHorasRecord(payload.new);
-          setBancoHorasRecords(prev => prev.map(r => r.id === updatedRec.id ? updatedRec : r));
-        } else if (payload.eventType === 'DELETE' && payload.old) {
-          const deletedId = (payload.old as any).id;
-          setBancoHorasRecords(prev => prev.filter(r => r.id !== deletedId));
-        } else {
-          supabase.from('banco_horas').select('*').then(({ data }) => {
-            if (data) setBancoHorasRecords(data.map(normalizeBancoHorasRecord));
-          });
-        }
-      })
-      .subscribe();
+    // Real-time listener on single document appData/state (1 read per change)
+    const unsubscribeState = subscribeAppDataStateCloud(
+      (snapshot) => {
+        if (cancelled || isSavingCloudRef.current) return;
+        applyAppDataSnapshot(snapshot);
+      },
+      (err) => {
+        console.warn('Listener em tempo real appData/state avisou erro:', err);
+      }
+    );
 
     return () => {
-      supabase.removeChannel(channel);
+      cancelled = true;
+      unsubscribeState();
     };
-  }, [normalizeFolga, technicians]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firebaseAuthReady, firebaseUser?.uid]);
 
   // Admin Pending Requests Alert Modal
   const [isAdminAlertOpen, setIsAdminAlertOpen] = useState<boolean>(false);
@@ -1013,11 +903,47 @@ export default function App() {
     }
   }, [offRequests, technicians]);
 
+  // Handler: Google Sign-In for Firebase Auth
+  const handleGoogleLogin = useCallback(async () => {
+    setFirebaseAuthError(null);
+    setFirebaseAuthLoading(true);
+    try {
+      const cred = await signInWithGoogle();
+      const email = cred.user.email || '';
+      if (cred.user.emailVerified && isFirebaseAdminEmail(email)) {
+        const adminProfile: AppUser = {
+          id: 'admin',
+          name: 'Administrador / Gestor Geral',
+          role: 'admin',
+          pin: '1638361983',
+          primeiro_acesso: false,
+          isFirstLogin: false,
+        };
+        setCurrentUser(adminProfile);
+        setActiveTab('matrix');
+        showToast(`✅ Conectado ao Firebase como ${email}!`);
+      } else {
+        showToast(`✅ Firebase conectado (${email}). Agora acesse seu perfil com PIN.`);
+      }
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      if (code === 'auth/popup-closed-by-user') {
+        setFirebaseAuthError('Login cancelado.');
+      } else {
+        setFirebaseAuthError('Não foi possível conectar com Google. Tente novamente.');
+      }
+      console.warn('Google sign-in error:', err);
+    } finally {
+      setFirebaseAuthLoading(false);
+    }
+  }, [showToast]);
+
   // Handler: User Logout
   const handleLogout = useCallback(() => {
     setCurrentUser(null);
     setHasTriggeredInitialAlert(false);
     setIsAdminAlertOpen(false);
+    signOutFirebase().catch(() => {});
   }, []);
 
   // Handler: Update User PIN and clear first access (no looping!)
@@ -1027,13 +953,11 @@ export default function App() {
       return updated;
     });
 
-    supabase
-      .from('usuarios')
-      .update({ pin: newPin, primeiro_acesso: false })
-      .eq('id', userId)
-      .then(({ error }) => {
-        if (error) console.error('Failed to update PIN in Supabase:', error);
+    if (auth.currentUser) {
+      updateAppUserPinCloud(userId, newPin, false).catch((error) => {
+        console.warn('Failed to update PIN in Firebase:', error);
       });
+    }
 
     // Update currentUser immediately to break any prompt looping
     setCurrentUser(curr => {
@@ -1057,67 +981,61 @@ export default function App() {
       return updated;
     });
 
-    supabase
-      .from('usuarios')
-      .update({ pin: '1234', primeiro_acesso: true })
-      .eq('id', techId)
-      .then(({ error }) => {
-        if (error) console.error('Failed resetting PIN in Supabase:', error);
+    if (auth.currentUser) {
+      updateAppUserPinCloud(techId, '1234', true).catch((error) => {
+        console.warn('Failed resetting PIN in Firebase:', error);
       });
+    }
 
     alert('Senha resetada com sucesso para o padrão inicial: 1234 (Primeiro Acesso reativado).');
   }, [currentUser]);
 
   // Handler: Update a single shift cell (matrix or individual calendar)
   const handleUpdateShift = useCallback((techId: string, date: string, shift: ShiftType, notes?: string) => {
-    setSchedules(prev => {
-      const currentTechSched = prev[techId] || { technicianId: techId, days: {} };
-      const updatedDays = {
-        ...currentTechSched.days,
-        [date]: {
-          date,
-          shift,
-          manualOverride: true,
-          notes: notes !== undefined ? notes : currentTechSched.days[date]?.notes
-        }
-      };
-      return {
-        ...prev,
-        [techId]: {
-          ...currentTechSched,
-          days: updatedDays
-        }
-      };
-    });
+    const monthKey = date.slice(0, 7);
+    const tech = techniciansRef.current.find(t => t.id === techId);
+    const regime: '5x2' | '6x1' = period.regime === '6x1' ? '6x1' : '5x2';
 
-    // Update or Insert directly in Supabase table 'escalas'
-    (async () => {
-      try {
-        const tech = technicians.find(t => t.id === techId);
-        const sel = await supabase.from('escalas').select('id').match({ id_usuario: techId, data: date });
-        if (sel.data && sel.data.length > 0) {
-          await supabase.from('escalas').update({
-            legenda_dia: shift,
-            tipo_escala: period.regime || '6x1',
-            horario: notes || tech?.shiftHours || null,
-            updated_at: new Date().toISOString()
-          }).eq('id', sel.data[0].id);
-        } else {
-          await supabase.from('escalas').insert([{
-            id_usuario: techId,
-            data: date,
-            tipo_escala: period.regime || '6x1',
-            legenda_dia: shift,
-            horario: notes || tech?.shiftHours || null
-          }]);
-        }
-      } catch (err) {
-        console.warn('Failed updating shift in Supabase', err);
+    const currentTechSched = schedulesRef.current[techId] || { technicianId: techId, days: {} };
+    const updatedDays = {
+      ...currentTechSched.days,
+      [date]: {
+        date,
+        shift,
+        manualOverride: true,
+        notes: notes !== undefined ? notes : currentTechSched.days[date]?.notes
       }
-    })();
-  }, [technicians, period.regime]);
+    };
+    const nextSchedules: Record<string, TechnicianSchedule> = {
+      ...schedulesRef.current,
+      [techId]: {
+        ...currentTechSched,
+        days: updatedDays
+      }
+    };
+    const monthDaysSnapshot = groupDaysByMonth(updatedDays)[monthKey] || {};
 
-  // Handler: Apply Vacation (FR) across Saída .. Retorno dates to Matrix, Individual Schedule & Supabase
+    schedulesRef.current = nextSchedules;
+    setSchedules(nextSchedules);
+    safeSetStorageItem(STORAGE_KEY_SCHEDULE, JSON.stringify(nextSchedules));
+
+    if (auth.currentUser) {
+      isSavingCloudRef.current = true;
+      Promise.all([
+        saveTechMonthScheduleCloud(techId, monthKey, monthDaysSnapshot, regime, tech?.shiftHours),
+        saveAppDataStateCloud(nextSchedules, techniciansRef.current, regime)
+      ])
+        .catch((err) => {
+          console.warn('Failed updating shift in Firebase:', err);
+          showToast('⚠️ Alteração salva localmente; erro ao sincronizar Firebase.');
+        })
+        .finally(() => {
+          isSavingCloudRef.current = false;
+        });
+    }
+  }, [period.regime, safeSetStorageItem, showToast]);
+
+  // Handler: Apply Vacation (FR) across Saída .. Retorno dates to Matrix, Individual Schedule & Firebase
   const handleApplyVacation = useCallback(async (techId: string, startDate: string, endDate: string): Promise<number> => {
     if (!techId || !startDate || !endDate || endDate < startDate) {
       return 0;
@@ -1134,60 +1052,45 @@ export default function App() {
     if (vacationDates.length === 0) return 0;
 
     const tech = technicians.find(t => t.id === techId);
+    const regime: '5x2' | '6x1' = period.regime === '6x1' ? '6x1' : '5x2';
+    const currentTechDays = { ...(schedulesRef.current[techId]?.days || {}) };
 
-    setSchedules(prev => {
-      const currentTechSched = prev[techId] || { technicianId: techId, days: {} };
-      const updatedDays = { ...currentTechSched.days };
-
-      for (const dKey of vacationDates) {
-        updatedDays[dKey] = {
-          date: dKey,
-          shift: 'FR',
-          manualOverride: true,
-          notes: `Férias (${startDate} a ${endDate})`
-        };
-      }
-
-      const nextSchedules = {
-        ...prev,
-        [techId]: {
-          ...currentTechSched,
-          days: updatedDays
-        }
+    for (const dKey of vacationDates) {
+      currentTechDays[dKey] = {
+        date: dKey,
+        shift: 'FR',
+        manualOverride: true,
+        notes: `Férias (${startDate} a ${endDate})`
       };
+    }
 
-      safeSetStorageItem(STORAGE_KEY_SCHEDULE, JSON.stringify(nextSchedules));
-      return nextSchedules;
-    });
+    const nextSchedulesSnapshot: Record<string, TechnicianSchedule> = {
+      ...schedulesRef.current,
+      [techId]: {
+        technicianId: techId,
+        days: currentTechDays
+      }
+    };
+    schedulesRef.current = nextSchedulesSnapshot;
+    setSchedules(nextSchedulesSnapshot);
+    safeSetStorageItem(STORAGE_KEY_SCHEDULE, JSON.stringify(nextSchedulesSnapshot));
 
     isSavingCloudRef.current = true;
     try {
-      await supabase
-        .from('escalas')
-        .delete()
-        .eq('id_usuario', techId)
-        .gte('data', startDate)
-        .lte('data', endDate);
-
-      const rows = vacationDates.map(d => ({
-        id_usuario: techId,
-        data: d,
-        tipo_escala: period.regime || '5x2',
-        legenda_dia: 'FR',
-        horario: tech?.shiftHours || null,
-        updated_at: new Date().toISOString()
-      }));
-
-      for (let i = 0; i < rows.length; i += 100) {
-        const chunk = rows.slice(i, i + 100);
-        const { error } = await supabase.from('escalas').insert(chunk);
-        if (error) console.error('Error saving vacation FR chunk to escalas:', error);
+      if (auth.currentUser) {
+        const affectedMonths = new Set(vacationDates.map(d => d.slice(0, 7)));
+        const byMonth = groupDaysByMonth(currentTechDays);
+        for (const mKey of affectedMonths) {
+          if (byMonth[mKey]) {
+            await saveTechMonthScheduleCloud(techId, mKey, byMonth[mKey], regime, tech?.shiftHours);
+          }
+        }
+        await saveAppDataStateCloud(nextSchedulesSnapshot, techniciansRef.current, regime);
       }
-
       showToast(`✅ Férias (FR) salvas para ${tech?.name || 'colaborador'}: ${vacationDates.length} dia(s) atualizados na escala e na matriz!`);
     } catch (err) {
-      console.error('Failed saving vacation FR to Supabase:', err);
-      showToast('⚠️ Férias aplicadas na tela, mas houve erro ao sincronizar com a nuvem.');
+      console.error('Failed saving vacation FR to Firebase:', err);
+      showToast('⚠️ Férias aplicadas na tela, mas houve erro ao sincronizar com o Firebase.');
     } finally {
       isSavingCloudRef.current = false;
     }
@@ -1214,28 +1117,19 @@ export default function App() {
     // Immediate local update
     setOffRequests(prev => [...prev.filter(r => r.id !== newReq.id), newReq]);
 
-    // Insert into Supabase table 'solicitacoes_folga'
-    const motivoText = newReq.reasonCategory + (newReq.notes && newReq.notes.length > 0 ? ` (${newReq.notes.join(' | ')})` : '');
-    const payload = {
-      id_usuario: newReq.technicianId,
-      nome_colaborador: tech?.name || 'Colaborador',
-      data_desejada: newReq.date,
-      motivo: motivoText,
-      status: 'pendente'
-    };
-
-    supabase
-      .from('solicitacoes_folga')
-      .insert([payload])
-      .then(({ error }) => {
-        if (error) console.error('Erro ao cadastrar folga:', error);
+    // Insert into Firebase Firestore offRequests
+    if (auth.currentUser) {
+      createOffRequestCloud(newReq, tech?.name || 'Colaborador', auth.currentUser.uid).catch((error) => {
+        console.warn('Erro ao cadastrar folga no Firebase:', error);
+        showToast('⚠️ Solicitação salva localmente; erro ao sincronizar Firebase.');
       });
+    }
 
     // Notify admin if logged in
     if (currentUser?.role === 'admin') {
       setIsAdminAlertOpen(true);
     }
-  }, [technicians, currentUser]);
+  }, [technicians, currentUser, schedules, showToast]);
 
   // Handler: Admin Approves Off Request (Status -> 'aprovado')
   const handleApproveRequest = useCallback((id: string) => {
@@ -1285,14 +1179,12 @@ export default function App() {
         handleUpdateShift(req.technicianId, req.date, targetShift, `${labelText}: ${req.notes.join(' | ')}`);
       }
 
-      // Update status in Supabase table 'solicitacoes_folga' to 'aprovado'
-      supabase
-        .from('solicitacoes_folga')
-        .update({ status: 'aprovado' })
-        .eq('id', id)
-        .then(({ error }) => {
-          if (error) console.error('Failed to approve request in Supabase:', error);
+      // Update status in Firebase Firestore offRequests
+      if (auth.currentUser) {
+        updateOffRequestStatusCloud(id, 'aprovado').catch((error) => {
+          console.warn('Failed to approve request in Firebase:', error);
         });
+      }
 
       return updatedRequests;
     });
@@ -1317,14 +1209,11 @@ export default function App() {
       });
 
       const req = updated.find(r => r.id === id);
-      const motivoText = req ? `${req.reasonCategory} (${req.notes.join(' | ')})` : 'Recusado';
-
-      supabase.from('solicitacoes_folga').update({
-        status: 'reprovado',
-        motivo: motivoText
-      }).eq('id', id).then(({ error }) => {
-        if (error) console.error('Failed to reject request in Supabase:', error);
-      });
+      if (auth.currentUser) {
+        updateOffRequestStatusCloud(id, 'reprovado', req?.notes).catch((error) => {
+          console.warn('Failed to reject request in Firebase:', error);
+        });
+      }
 
       return updated;
     });
@@ -1343,11 +1232,10 @@ export default function App() {
 
   // Handler: Delete Off Request
   const handleDeleteRequest = useCallback((id: string) => {
-    setOffRequests(prev => {
-      const updated: OffRequest[] = prev.filter(r => r.id !== id);
-      supabase.from('solicitacoes_folga').delete().eq('id', id).then();
-      return updated;
-    });
+    setOffRequests(prev => prev.filter(r => r.id !== id));
+    if (auth.currentUser) {
+      deleteOffRequestCloud(id).catch((e) => console.warn('Firebase delete request error:', e));
+    }
   }, []);
 
   // Handler: Open Off Requests modal focused on a technician
@@ -1369,78 +1257,61 @@ export default function App() {
     setIsAtestadoModalOpen(true);
   }, [currentUser, technicians]);
 
-  // Handler: Save Atestado (Local & Supabase cloud sync)
+  // Handler: Save Atestado (Local & Firebase Firestore sync)
   const handleSaveAtestado = useCallback(async (newAtestado: Atestado) => {
-    // Add locally immediately
     setAtestados(prev => [newAtestado, ...prev.filter(a => a.id !== newAtestado.id)]);
 
-    const payload = JSON.stringify({
-      type: 'atestado_medico',
-      technicianId: newAtestado.technicianId,
-      technicianName: newAtestado.technicianName,
-      ddd: newAtestado.ddd,
-      dataAtestado: newAtestado.dataAtestado,
-      mesReferencia: newAtestado.mesReferencia,
-      diasAfastamento: newAtestado.diasAfastamento,
-      medicoOuClinica: newAtestado.medicoOuClinica,
-      cid: newAtestado.cid,
-      observacoes: newAtestado.observacoes,
-      fileName: newAtestado.fileName,
-      fileType: newAtestado.fileType,
-      fileData: newAtestado.fileData,
-      fileSize: newAtestado.fileSize,
-      createdAt: newAtestado.createdAt
-    });
-
     try {
-      const { data, error } = await supabase.from('solicitacoes_folga').insert([{
-        id_usuario: newAtestado.technicianId,
-        nome_colaborador: newAtestado.technicianName,
-        data_desejada: newAtestado.dataAtestado,
-        motivo: payload,
-        status: 'atestado'
-      }]).select();
-
-      if (error) {
-        console.error('Erro ao salvar atestado no Supabase:', error);
-      } else if (data && data[0]?.id) {
-        const cloudId = String(data[0].id);
-        setAtestados(prev => prev.map(a => a.id === newAtestado.id ? { ...a, id: cloudId } : a));
+      if (auth.currentUser) {
+        const cloudId = await createAtestadoCloud(newAtestado, auth.currentUser.uid);
+        if (cloudId && cloudId !== newAtestado.id) {
+          setAtestados(prev => prev.map(a => a.id === newAtestado.id ? { ...a, id: cloudId } : a));
+        }
       }
       alert(`✅ Atestado médico de ${newAtestado.technicianName} enviado com sucesso ao Administrador!`);
-    } catch (e) {
-      console.warn('Supabase atestados insert info:', e);
+    } catch (e: any) {
+      console.warn('Firebase atestados insert error:', e);
+      alert('Atestado salvo localmente. Atenção: ' + (e?.message || 'Verifique o tamanho do arquivo (máx. 750 KB) ou sua conexão Google.'));
     }
   }, []);
 
   // Handler: Delete Atestado (Admin only)
   const handleDeleteAtestado = useCallback(async (id: string) => {
     setAtestados(prev => prev.filter(a => a.id !== id));
-    try {
-      await supabase.from('solicitacoes_folga').delete().eq('id', id);
-    } catch (e) {
-      console.warn('Supabase atestados delete info:', e);
+    if (auth.currentUser) {
+      try {
+        await deleteAtestadoCloud(id);
+      } catch (e) {
+        console.warn('Firebase atestados delete error:', e);
+      }
     }
   }, []);
 
   // Handler: Clear Schedule
   const handleClearSchedule = useCallback(async () => {
     if (window.confirm('Deseja realmente apagar 100% da escala atual no banco de dados e na tela?')) {
+      schedulesRef.current = {};
       setSchedules({});
-      await supabase
-        .from('escalas')
-        .delete()
-        .neq('id', '00000000-0000-0000-0000-000000000000')
-        .neq('id_usuario', 'gestor-rosemiro')
-        .neq('id_usuario', 'gestor-william');
+      if (auth.currentUser) {
+        isSavingCloudRef.current = true;
+        try {
+          await deleteAllTeamSchedulesCloud();
+          const regimeVal: '5x2' | '6x1' = period.regime === '6x1' ? '6x1' : '5x2';
+          await saveAppDataStateCloud({}, techniciansRef.current, regimeVal);
+        } catch (e) {
+          console.warn('Firebase clear schedules error:', e);
+        } finally {
+          isSavingCloudRef.current = false;
+        }
+      }
       try {
         localStorage.removeItem(STORAGE_KEY_SCHEDULE);
       } catch (e) {
         console.error('Failed to clear schedule storage', e);
       }
-      alert('Escala apagada 100% com sucesso no Supabase!');
+      alert('Escala apagada 100% com sucesso no Firebase!');
     }
-  }, []);
+  }, [period.regime]);
 
   // Handler: Upload and parse Excel (.xlsx/.xls) or CSV/Text schedule (wide matrix or long format)
   const handleUploadScheduleFile = useCallback(async (file: File) => {
@@ -1570,66 +1441,27 @@ export default function App() {
     }
   }, [technicians, dates, safeSetStorageItem]);
 
-  // Reusable helper to save schedule data and users to Supabase cloud safely
+  // Reusable helper to save schedule data, technicians, and users to Firebase Firestore
   const saveSchedulesToCloud = useCallback(async (
     targetSchedules: Record<string, TechnicianSchedule>,
     currentRegime: string,
     techsList: Technician[],
     usersList: AppUser[]
   ) => {
+    if (!auth.currentUser) {
+      throw new Error('Conecte-se com Google (Firebase) para salvar na nuvem.');
+    }
+    const regimeVal: '5x2' | '6x1' = currentRegime === '6x1' ? '6x1' : '5x2';
     isSavingCloudRef.current = true;
     try {
-      const rows: any[] = [];
-      for (const tech of techsList) {
-        const techSched = targetSchedules[tech.id];
-        if (!techSched || !techSched.days) continue;
-        for (const [d, day] of Object.entries(techSched.days)) {
-          if (!d || d.length !== 10) continue;
-          rows.push({
-            id_usuario: tech.id,
-            data: d,
-            tipo_escala: currentRegime,
-            legenda_dia: day?.shift || 'TB',
-            horario: tech.shiftHours || null,
-            updated_at: new Date().toISOString()
-          });
-        }
+      await saveAllSchedulesBatchCloud(targetSchedules, techsList, regimeVal);
+      await saveAppDataStateCloud(targetSchedules, techsList, regimeVal);
+      if (techsList.length > 0) {
+        await saveTechniciansBatch(techsList);
       }
-
-      if (rows.length > 0) {
-        const allDates = Array.from(new Set(rows.map(r => r.data))).sort();
-        const minDate = allDates[0];
-        const maxDate = allDates[allDates.length - 1];
-
-        if (minDate && maxDate) {
-          await supabase
-            .from('escalas')
-            .delete()
-            .gte('data', minDate)
-            .lte('data', maxDate)
-            .neq('id_usuario', 'gestor-rosemiro')
-            .neq('id_usuario', 'gestor-william');
-        }
-
-        for (let i = 0; i < rows.length; i += 100) {
-          const chunk = rows.slice(i, i + 100);
-          const { error } = await supabase.from('escalas').insert(chunk);
-          if (error) console.error('Error inserting chunk into escalas:', error);
-        }
-      }
-
       if (usersList && usersList.length > 0) {
-        const userRows = usersList.map(u => ({
-          id: u.id,
-          nome: u.name,
-          role: u.role === 'technician' ? 'tecnico' : u.role === 'viewer' ? 'viewer' : u.role,
-          pin: u.pin,
-          primeiro_acesso: u.primeiro_acesso ?? u.isFirstLogin ?? false
-        }));
-        await supabase.from('usuarios').upsert(userRows);
+        await saveAppUsersBatch(usersList);
       }
-    } catch (err) {
-      console.error('Error saving schedules to cloud:', err);
     } finally {
       isSavingCloudRef.current = false;
     }
@@ -1829,7 +1661,6 @@ export default function App() {
 
   useEffect(() => {
     if (!canAccessGestoresSchedule) {
-      // Never retain or load private leadership schedule when unauthorized
       setGestoresSchedules({});
       setGestoresProfiles(DEFAULT_GESTORES);
       return;
@@ -1855,105 +1686,44 @@ export default function App() {
       console.warn('Erro ao ler cache local da escala de gestores:', e);
     }
 
-    const fetchGestoresSchedule = async () => {
+    if (!firebaseAuthReady || !firebaseUser) return;
+
+    const fetchGestores = async () => {
       try {
-        const { data, error } = await supabase
-          .from('escalas')
-          .select('*')
-          .in('id_usuario', ['gestor-rosemiro', 'gestor-william'])
-          .order('updated_at', { ascending: false });
-
-        if (!data || error) return;
-
-        const seen = new Set<string>();
-        const latestHours: Record<string, string> = {};
-
-        setGestoresSchedules(prev => {
-          const next: Record<string, TechnicianSchedule> = {
-            'gestor-rosemiro': { technicianId: 'gestor-rosemiro', days: { ...(prev['gestor-rosemiro']?.days || {}) } },
-            'gestor-william': { technicianId: 'gestor-william', days: { ...(prev['gestor-william']?.days || {}) } }
-          };
-
-          data.forEach((row: any) => {
-            const gId = row.id_usuario;
-            const dKey = row.data;
-            if (!gId || !dKey || !GESTOR_IDS.has(gId)) return;
-            const uniqueKey = `${gId}__${dKey}`;
-            if (seen.has(uniqueKey)) return;
-            seen.add(uniqueKey);
-
-            if (row.horario && !latestHours[gId]) {
-              latestHours[gId] = String(row.horario);
-            }
-
-            const rawShift = row.legenda_dia || 'TB';
-            const shift: ShiftType = rawShift === 'T' ? 'TB' : rawShift === 'F' ? 'FG' : rawShift;
-
-            next[gId].days[dKey] = {
-              date: dKey,
-              shift,
-              manualOverride: true,
-              notes: row.horario || undefined
-            };
-          });
-
-          safeSetStorageItem(STORAGE_KEY_GESTORES_SCHEDULE, JSON.stringify(next));
-          return next;
-        });
-
-        if (Object.keys(latestHours).length > 0) {
+        const cloudProfiles = await fetchGestoresProfilesCloud();
+        if (cloudProfiles && cloudProfiles.length > 0) {
           setGestoresProfiles(prev => {
-            const updated = prev.map(g => (latestHours[g.id] ? { ...g, shiftHours: latestHours[g.id] } : g));
+            const updated = prev.map(g => {
+              const found = cloudProfiles.find(cp => cp.id === g.id);
+              return found ? { ...g, shiftHours: found.shiftHours || g.shiftHours } : g;
+            });
             safeSetStorageItem(STORAGE_KEY_GESTORES_PROFILES, JSON.stringify(updated));
             return updated;
           });
         }
+
+        const cloudScheds = await fetchGestoresSchedulesCloud();
+        setGestoresSchedules(prev => {
+          const next: Record<string, TechnicianSchedule> = {
+            'gestor-rosemiro': {
+              technicianId: 'gestor-rosemiro',
+              days: { ...(prev['gestor-rosemiro']?.days || {}), ...(cloudScheds['gestor-rosemiro']?.days || {}) }
+            },
+            'gestor-william': {
+              technicianId: 'gestor-william',
+              days: { ...(prev['gestor-william']?.days || {}), ...(cloudScheds['gestor-william']?.days || {}) }
+            }
+          };
+          safeSetStorageItem(STORAGE_KEY_GESTORES_SCHEDULE, JSON.stringify(next));
+          return next;
+        });
       } catch (err) {
-        console.warn('Erro ao carregar escala privada de gestores:', err);
+        console.warn('Erro ao carregar escala privada de gestores no Firebase:', err);
       }
     };
 
-    fetchGestoresSchedule();
-
-    const channel = supabase
-      .channel('realtime_gestores_sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'escalas' }, payload => {
-        if (isSavingGestoresCloudRef.current) return;
-        const row: any = payload.new;
-        if (!row || !GESTOR_IDS.has(row.id_usuario) || !row.data) return;
-
-        const gId = row.id_usuario as string;
-        const dKey = row.data as string;
-        const rawShift = row.legenda_dia || 'TB';
-        const shift: ShiftType = rawShift === 'T' ? 'TB' : rawShift === 'F' ? 'FG' : rawShift;
-
-        setGestoresSchedules(prev => {
-          const cur = prev[gId] || { technicianId: gId, days: {} };
-          const updated: Record<string, TechnicianSchedule> = {
-            ...prev,
-            [gId]: {
-              ...cur,
-              days: {
-                ...cur.days,
-                [dKey]: {
-                  date: dKey,
-                  shift,
-                  manualOverride: true,
-                  notes: row.horario || cur.days[dKey]?.notes
-                }
-              }
-            }
-          };
-          safeSetStorageItem(STORAGE_KEY_GESTORES_SCHEDULE, JSON.stringify(updated));
-          return updated;
-        });
-      })
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, [canAccessGestoresSchedule, safeSetStorageItem]);
+    fetchGestores();
+  }, [canAccessGestoresSchedule, firebaseAuthReady, firebaseUser?.uid, safeSetStorageItem]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -1964,57 +1734,71 @@ export default function App() {
     }
   }, [currentUser, isViewer, isTechnician, activeTab]);
 
+  // Helper to convert GestorProfile -> Firestore payload
+  const toGestorProfileData = (g: GestorProfile) => ({
+    id: g.id as 'gestor-rosemiro' | 'gestor-william',
+    name: g.name,
+    roleLabel: g.roleTitle,
+    ddd: 19,
+    shiftHours: g.shiftHours || '08:00 AS 17:24',
+  });
+
+  // Handler: Admin authorizes William verified Google email for private Firestore access
+  const handleSaveWilliamEmail = useCallback(async (email: string) => {
+    if (!isAdmin) return;
+    try {
+      await saveWilliamEmailConfig(email);
+      setWilliamEmail(email.trim().toLowerCase());
+      showToast(`✅ E-mail do William autorizado no Firebase: ${email}`);
+    } catch (err) {
+      console.warn('Erro ao salvar e-mail do William:', err);
+      showToast('⚠️ Erro ao salvar autorização do William no Firebase.');
+    }
+  }, [isAdmin, showToast]);
+
   // Handlers for Private Gestores Schedule (Rosemiro & William only)
   const handleUpdateGestorShift = useCallback((gestorId: string, date: string, shift: ShiftType) => {
     if (!canAccessGestoresSchedule || !GESTOR_IDS.has(gestorId)) return;
 
     const gestor = gestoresProfiles.find(g => g.id === gestorId);
+    const monthKey = date.slice(0, 7);
+    let monthDaysSnapshot: Record<string, any> | null = null;
 
     setGestoresSchedules(prev => {
       const current = prev[gestorId] || { technicianId: gestorId, days: {} };
+      const updatedDays = {
+        ...current.days,
+        [date]: {
+          date,
+          shift,
+          manualOverride: true,
+          notes: gestor?.shiftHours
+        }
+      };
+      monthDaysSnapshot = groupDaysByMonth(updatedDays)[monthKey] || {};
       const next: Record<string, TechnicianSchedule> = {
         ...prev,
         [gestorId]: {
           ...current,
-          days: {
-            ...current.days,
-            [date]: {
-              date,
-              shift,
-              manualOverride: true,
-              notes: gestor?.shiftHours
-            }
-          }
+          days: updatedDays
         }
       };
       safeSetStorageItem(STORAGE_KEY_GESTORES_SCHEDULE, JSON.stringify(next));
       return next;
     });
 
-    (async () => {
-      try {
-        const sel = await supabase.from('escalas').select('id').match({ id_usuario: gestorId, data: date });
-        if (sel.data && sel.data.length > 0) {
-          await supabase.from('escalas').update({
-            legenda_dia: shift,
-            tipo_escala: 'gestores',
-            horario: gestor?.shiftHours || null,
-            updated_at: new Date().toISOString()
-          }).eq('id', sel.data[0].id);
-        } else {
-          await supabase.from('escalas').insert([{
-            id_usuario: gestorId,
-            data: date,
-            tipo_escala: 'gestores',
-            legenda_dia: shift,
-            horario: gestor?.shiftHours || null
-          }]);
-        }
-      } catch (err) {
-        console.warn('Erro ao atualizar turno privado de gestor no Supabase:', err);
-      }
-    })();
-  }, [canAccessGestoresSchedule, gestoresProfiles, safeSetStorageItem]);
+    if (auth.currentUser && monthDaysSnapshot) {
+      saveGestorMonthScheduleCloud(
+        gestorId as 'gestor-rosemiro' | 'gestor-william',
+        monthKey,
+        monthDaysSnapshot,
+        gestor?.shiftHours
+      ).catch((err) => {
+        console.warn('Erro ao atualizar turno privado de gestor no Firebase:', err);
+        showToast('⚠️ Alteração salva localmente; erro ao sincronizar Firebase.');
+      });
+    }
+  }, [canAccessGestoresSchedule, gestoresProfiles, safeSetStorageItem, showToast]);
 
   const handleApplyGestorRangeShift = useCallback(async (
     gestorId: string,
@@ -2037,21 +1821,20 @@ export default function App() {
     if (rangeDates.length === 0) return 0;
 
     const gestor = gestoresProfiles.find(g => g.id === gestorId);
+    const updatedDays = { ...(gestoresSchedules[gestorId]?.days || {}) };
+    for (const dKey of rangeDates) {
+      updatedDays[dKey] = {
+        date: dKey,
+        shift,
+        manualOverride: true,
+        notes: noteLabel || gestor?.shiftHours
+      };
+    }
 
     setGestoresSchedules(prev => {
-      const current = prev[gestorId] || { technicianId: gestorId, days: {} };
-      const updatedDays = { ...current.days };
-      for (const dKey of rangeDates) {
-        updatedDays[dKey] = {
-          date: dKey,
-          shift,
-          manualOverride: true,
-          notes: noteLabel || gestor?.shiftHours
-        };
-      }
       const next = {
         ...prev,
-        [gestorId]: { ...current, days: updatedDays }
+        [gestorId]: { technicianId: gestorId, days: updatedDays }
       };
       safeSetStorageItem(STORAGE_KEY_GESTORES_SCHEDULE, JSON.stringify(next));
       return next;
@@ -2059,35 +1842,30 @@ export default function App() {
 
     isSavingGestoresCloudRef.current = true;
     try {
-      await supabase
-        .from('escalas')
-        .delete()
-        .eq('id_usuario', gestorId)
-        .gte('data', startDate)
-        .lte('data', endDate);
-
-      const rows = rangeDates.map(d => ({
-        id_usuario: gestorId,
-        data: d,
-        tipo_escala: 'gestores',
-        legenda_dia: shift,
-        horario: gestor?.shiftHours || null,
-        updated_at: new Date().toISOString()
-      }));
-
-      for (let i = 0; i < rows.length; i += 100) {
-        await supabase.from('escalas').insert(rows.slice(i, i + 100));
+      if (auth.currentUser) {
+        const affectedMonths = new Set(rangeDates.map(d => d.slice(0, 7)));
+        const byMonth = groupDaysByMonth(updatedDays);
+        for (const mKey of affectedMonths) {
+          if (byMonth[mKey]) {
+            await saveGestorMonthScheduleCloud(
+              gestorId as 'gestor-rosemiro' | 'gestor-william',
+              mKey,
+              byMonth[mKey],
+              gestor?.shiftHours
+            );
+          }
+        }
       }
       showToast(`✅ ${shift} salvo para ${gestor?.name} (${rangeDates.length} dia(s))!`);
     } catch (err) {
-      console.warn('Erro ao salvar intervalo privado de gestor:', err);
-      showToast('⚠️ Alteração salva localmente; erro ao sincronizar nuvem.');
+      console.warn('Erro ao salvar intervalo privado de gestor no Firebase:', err);
+      showToast('⚠️ Alteração salva localmente; erro ao sincronizar Firebase.');
     } finally {
       isSavingGestoresCloudRef.current = false;
     }
 
     return rangeDates.length;
-  }, [canAccessGestoresSchedule, gestoresProfiles, safeSetStorageItem, showToast]);
+  }, [canAccessGestoresSchedule, gestoresProfiles, gestoresSchedules, safeSetStorageItem, showToast]);
 
   const handleSaveGestoresAll = useCallback(async (overrideSchedules?: Record<string, TechnicianSchedule>, overrideProfiles?: GestorProfile[]) => {
     if (!canAccessGestoresSchedule) return;
@@ -2099,45 +1877,13 @@ export default function App() {
 
     isSavingGestoresCloudRef.current = true;
     try {
-      const rows: any[] = [];
-      for (const g of profilesToUse) {
-        const gDays = schedToSave[g.id]?.days;
-        if (!gDays) continue;
-        for (const [dKey, dayObj] of Object.entries(gDays)) {
-          if (!dKey || dKey.length !== 10) continue;
-          rows.push({
-            id_usuario: g.id,
-            data: dKey,
-            tipo_escala: 'gestores',
-            legenda_dia: dayObj?.shift || 'TB',
-            horario: g.shiftHours || null,
-            updated_at: new Date().toISOString()
-          });
-        }
+      if (auth.currentUser) {
+        await saveAllGestoresSchedulesCloud(schedToSave, profilesToUse.map(toGestorProfileData));
       }
-
-      if (rows.length > 0) {
-        const allDates = Array.from(new Set(rows.map(r => r.data))).sort();
-        const minDate = allDates[0];
-        const maxDate = allDates[allDates.length - 1];
-        if (minDate && maxDate) {
-          await supabase
-            .from('escalas')
-            .delete()
-            .in('id_usuario', ['gestor-rosemiro', 'gestor-william'])
-            .gte('data', minDate)
-            .lte('data', maxDate);
-        }
-
-        for (let i = 0; i < rows.length; i += 100) {
-          await supabase.from('escalas').insert(rows.slice(i, i + 100));
-        }
-      }
-
-      showToast('✅ Escala privada de Rosemiro & William salva na nuvem!');
+      showToast('✅ Escala privada de Rosemiro & William salva no Firebase!');
     } catch (err) {
-      console.error('Erro ao salvar escala de gestores:', err);
-      showToast('⚠️ Erro ao sincronizar escala de gestores na nuvem.');
+      console.error('Erro ao salvar escala de gestores no Firebase:', err);
+      showToast('⚠️ Erro ao sincronizar escala de gestores no Firebase.');
     } finally {
       isSavingGestoresCloudRef.current = false;
     }
@@ -2192,8 +1938,8 @@ export default function App() {
 
       showToast('✅ Escala salva com 100% de sucesso na nuvem!');
     } catch (err) {
-      console.error('Error saving to Supabase:', err);
-      showToast('⚠️ Erro ao salvar na nuvem Supabase. Verifique a conexão.');
+      console.error('Error saving to Firebase:', err);
+      showToast('⚠️ Erro ao salvar no Firebase. Verifique se você está conectado com Google.');
     }
   }, [technicians, schedules, period.regime, users, saveSchedulesToCloud, showToast, safeSetStorageItem]);
 
@@ -2332,6 +2078,8 @@ export default function App() {
                 onOpenRequestsModal={handleOpenRequestsModal}
                 onOpenAtestadoModal={handleOpenAtestadoModal}
                 onDeleteAtestado={handleDeleteAtestado}
+                onRefreshSchedule={handleRefreshScheduleFromCloud}
+                isRefreshingSchedule={isRefreshingSchedule}
                 darkMode={darkMode}
               />
             )}
@@ -2437,6 +2185,8 @@ export default function App() {
                 onOpenAtestadoModal={handleOpenAtestadoModal}
                 onDeleteAtestado={handleDeleteAtestado}
                 onSave={handleSave}
+                onRefreshSchedule={handleRefreshScheduleFromCloud}
+                isRefreshingSchedule={isRefreshingSchedule}
                 darkMode={darkMode}
               />
             )}
@@ -2489,6 +2239,9 @@ export default function App() {
                 dates={dates}
                 currentUserLabel="Rosemiro de Almeida Silva"
                 darkMode={darkMode}
+                isAdmin={isAdmin}
+                williamEmail={williamEmail}
+                onSaveWilliamEmail={handleSaveWilliamEmail}
                 onUpdateShift={handleUpdateGestorShift}
                 onApplyRangeShift={handleApplyGestorRangeShift}
                 onApply5x2Month={handleApplyGestor5x2Month}
@@ -2522,6 +2275,10 @@ export default function App() {
         technicians={technicians}
         onLogin={handleLogin}
         onUpdateUserPin={handleUpdateUserPin}
+        onGoogleLogin={handleGoogleLogin}
+        firebaseUserEmail={firebaseUser?.email || null}
+        firebaseAuthError={firebaseAuthError}
+        firebaseAuthLoading={firebaseAuthLoading}
       />
 
       {/* Modals */}
@@ -2584,7 +2341,7 @@ export default function App() {
         darkMode={darkMode}
         onSuccess={(records: BancoHorasRecord[]) => {
           setBancoHorasRecords(records);
-          showToast('✅ Banco de Horas atualizado com sucesso no Supabase!');
+          showToast('✅ Banco de Horas atualizado com sucesso no Firebase!');
         }}
       />
     </div>
